@@ -8,12 +8,13 @@
 	<parent>
 		<groupId>decentralized-identity</groupId>
 		<artifactId>uni-resolver</artifactId>
-		<version>0.33-SNAPSHOT</version>
+		<version>1.16-SNAPSHOT</version>
 	</parent>
 
     <properties>
-        <spring.boot.version>3.4.4</spring.boot.version>
-        <io.micrometer.micrometer-registry-prometheus.version>1.14.5</io.micrometer.micrometer-registry-prometheus.version>
+        <spring.boot.version>4.2.0</spring.boot.version>
+        <org.apache.logging.log4j-log4j-layout-template-json.version>2.26.1</org.apache.logging.log4j-log4j-layout-template-json.version>
+        <io.micrometer.micrometer-registry-prometheus.version>1.18.0</io.micrometer.micrometer-registry-prometheus.version>
     </properties>
 
 	<build>
@@ -49,6 +50,11 @@
                 <scope>import</scope>
             </dependency>
             <dependency>
+                <groupId>org.apache.logging.log4j</groupId>
+                <artifactId>log4j-layout-template-json</artifactId>
+                <version>${org.apache.logging.log4j-log4j-layout-template-json.version}</version>
+            </dependency>
+            <dependency>
                 <groupId>io.micrometer</groupId>
                 <artifactId>micrometer-registry-prometheus</artifactId>
                 <version>${io.micrometer.micrometer-registry-prometheus.version}</version>
@@ -74,6 +80,20 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jetty</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>logback-core</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>logback-classic</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.logging.log4j</groupId>
+                    <artifactId>log4j-to-slf4j</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>decentralized-identity</groupId>
@@ -82,6 +102,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-log4j2</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.logging.log4j</groupId>
+            <artifactId>log4j-layout-template-json</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>

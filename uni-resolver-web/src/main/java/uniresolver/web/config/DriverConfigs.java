@@ -5,7 +5,6 @@ import org.springframework.context.annotation.Configuration;
 
 import java.util.List;
 import java.util.Map;
-import java.util.StringJoiner;
 
 @Configuration
 @ConfigurationProperties("uniresolver")
@@ -26,9 +25,12 @@ public class DriverConfigs {
 		private String pattern;
 		private String url;
 		private String propertiesEndpoint;
+		private Map<String, String> httpHeaders;
 		private String supportsOptions;
+		private String supportsPost;
 		private String supportsDereference;
 		private String acceptHeaderValue;
+		private String acceptHeaderValueDereference;
 		private List<String> testIdentifiers;
 		private Map<String, Object> traits;
 
@@ -56,12 +58,28 @@ public class DriverConfigs {
 			this.propertiesEndpoint = value;
 		}
 
+		public Map<String, String> getHttpHeaders() {
+			return httpHeaders;
+		}
+
+		public void setHttpHeaders(Map<String, String> httpHeaders) {
+			this.httpHeaders = httpHeaders;
+		}
+
 		public String getSupportsOptions() {
 			return supportsOptions;
 		}
 
 		public void setSupportsOptions(String supportsOptions) {
 			this.supportsOptions = supportsOptions;
+		}
+
+		public String getSupportsPost() {
+			return supportsPost;
+		}
+
+		public void setSupportsPost(String supportsPost) {
+			this.supportsPost = supportsPost;
 		}
 
 		public String getSupportsDereference() {
@@ -78,6 +96,14 @@ public class DriverConfigs {
 
 		public void setAcceptHeaderValue(String acceptHeaderValue) {
 			this.acceptHeaderValue = acceptHeaderValue;
+		}
+
+		public String getAcceptHeaderValueDereference() {
+			return this.acceptHeaderValueDereference;
+		}
+
+		public void setAcceptHeaderValueDereference(String acceptHeaderValueDereference) {
+			this.acceptHeaderValueDereference = acceptHeaderValueDereference;
 		}
 
 		public List<String> getTestIdentifiers() {
@@ -102,9 +128,12 @@ public class DriverConfigs {
 					"pattern='" + pattern + '\'' +
 					", url='" + url + '\'' +
 					", propertiesEndpoint='" + propertiesEndpoint + '\'' +
+					", httpHeaders='" + httpHeaders + '\'' +
 					", supportsOptions='" + supportsOptions + '\'' +
+					", supportsPost='" + supportsPost + '\'' +
 					", supportsDereference='" + supportsDereference + '\'' +
 					", acceptHeaderValue='" + acceptHeaderValue + '\'' +
+					", acceptHeaderValueDereference='" + acceptHeaderValueDereference + '\'' +
 					", testIdentifiers=" + testIdentifiers +
 					", traits=" + traits +
 					'}';

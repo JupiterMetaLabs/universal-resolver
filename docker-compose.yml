@@ -16,6 +16,7 @@ services:
       # See https://docs.docker.com/compose/compose-file/05-services/#environment
       uniresolver_web_driver_url_did_btcr:
       uniresolver_web_driver_url_did_sov:
+      uniresolver_web_driver_url_did_mst: http://driver-did-mst:8080/
       uniresolver_web_driver_url_did_indy:
       uniresolver_web_driver_url_did_v1_nym:
       uniresolver_web_driver_url_did_v1_test_nym:
@@ -43,6 +44,7 @@ services:
       uniresolver_web_driver_url_did_vaa:
       uniresolver_web_driver_url_did_unisot:
       uniresolver_web_driver_url_did_sol:
+      uniresolver_web_driver_url_did_aip:
       uniresolver_web_driver_url_did_lit:
       uniresolver_web_driver_url_did_ebsi:
       uniresolver_web_driver_url_did_emtrust:
@@ -71,12 +73,29 @@ services:
       uniresolver_web_driver_url_did_tys:
       uniresolver_web_driver_url_did_plc:
       uniresolver_web_driver_url_did_evrc:
-      uniresolver_web_driver_url_did_kerri:
+      uniresolver_web_driver_url_did_keri:
       uniresolver_web_driver_url_did_webs:
-      uniresolver_web_driver_url_did_content:
       uniresolver_web_driver_url_did_prism:
       uniresolver_web_driver_url_did_iden3:
       uniresolver_web_driver_url_did_cndid:
+      uniresolver_web_driver_url_did_tgrid:
+      uniresolver_web_driver_url_did_empe:
+      uniresolver_web_driver_url_did_hedera:
+      uniresolver_web_driver_url_did_nfd:
+      uniresolver_web_driver_url_did_soul:
+      uniresolver_web_driver_url_did_bluchain:
+      uniresolver_web_driver_url_did_webplus:
+      uniresolver_web_driver_url_did_finger:
+      uniresolver_web_driver_url_did_cid:
+      uniresolver_web_driver_url_did_omn:
+      uniresolver_web_driver_url_did_uuid:
+      uniresolver_web_driver_url_did_ixo:
+      uniresolver_web_driver_url_did_stellar:
+      uniresolver_web_driver_url_did_definitiveid:
+      uniresolver_web_driver_url_did_xny:
+      uniresolver_web_driver_url_did_moltrust:
+      uniresolver_web_driver_url_did_neuralkey:
+      uniresolver_web_driver_url_did_cimd:
       uniresolver_web_driver_url_did_jmdt:
 
   driver-did-btcr:
@@ -100,19 +119,13 @@ services:
     ports:
       - "8082:8080"
   uni-resolver-driver-did-uport:
-    image: uport/uni-resolver-driver-did-uport:5.0.3
+    image: uport/uni-resolver-driver-did-uport:7.1.1
     ports:
       - "8083:8081"
   driver-did-stack:
     image: universalresolver/driver-did-stack:latest
     ports:
       - "8084:8080"
-  driver-dns:
-    image: universalresolver/driver-dns:latest
-    environment:
-      uniresolver_driver_dns_dnsServers: ${uniresolver_driver_dns_dnsServers}
-    ports:
-      - "8087:8080"
   jolocom-did-driver:
     image: jolocomgmbh/jolocom-did-driver:latest
     ports:
@@ -130,7 +143,7 @@ services:
     ports:
       - "8093:8080"
   kilt-did-driver:
-    image: kiltprotocol/kilt-did-driver:2.5.0
+    image: kiltprotocol/kilt-did-driver:3.0.0
     environment:
       KILT_BLOCKCHAIN_NODE: ${uniresolver_driver_kilt_blockchain_node}
     ports:
@@ -143,6 +156,12 @@ services:
     image: sphereon/uni-resolver-driver-did-factom:latest
     ports:
       - "8097:8080"
+  driver-did-finger:
+    image: youngseokaaa/uni-resolver-driver-did-finger:1.0.0
+    environment:
+      DRIVER_BACKEND_URL: ${uniresolver_driver_did_finger_backend_url}
+    ports:
+      - "8169:8080"
   driver-did-key:
     image: universalresolver/driver-did-key:latest
     ports:
@@ -151,10 +170,6 @@ services:
     image: veresone/uni-resolver-did-v1-driver:latest
     ports:
       - "8100:8080"
-  driver-did-mpg:
-    image: mpgshankr/driver-did-mpg:latest
-    ports:
-      - "8103:8080"
   uni-resolver-driver-did-io:
     image: iotex/uni-resolver-driver-did-io:latest
     ports:
@@ -177,6 +192,19 @@ services:
     image: ghcr.io/gataca-io/universal-resolver-driver/universal-resolver-driver:3.0.0
     ports:
       - "8113:8080"
+
+  driver-did-mst:
+    image: ghoul62/uni-resolver-driver-did-mst:1.1.0
+    ports:
+      - "8086:8080"
+    environment:
+      - MST_RPC=${uniresolver_driver_did_mst_rpc:-https://mariorpc.mstblockchain.com}
+      - MST_CHAIN_ID=${uniresolver_driver_did_mst_chain_id:-4646}
+      - MST_DID_REGISTRY=${uniresolver_driver_did_mst_registry:-0x6381AFDbe28D591559E404ccA3e94CAfeeC81299}
+      - MST_TESTNET_RPC=${uniresolver_driver_did_mst_testnet_rpc:-https://testnetrpc.mstblockchain.com}
+      - MST_TESTNET_CHAIN_ID=${uniresolver_driver_did_mst_testnet_chain_id:-91562037}
+      - MST_TESTNET_DID_REGISTRY=${uniresolver_driver_did_mst_testnet_registry:-0xCdceF2336831C45202dCd739BDcF3D0661E342c7}
+  
   driver-did-icon:
     image: amuyu/driver-did-icon:0.1.3
     environment:
@@ -197,6 +225,12 @@ services:
     image: identitydotcom/driver-did-sol:3.3.0
     ports:
       - "8118:8080"
+  driver-did-aip:
+    image: ghcr.io/wienerlabs/driver-did-aip:0.2.4
+    ports:
+      - "8169:8080"
+    environment:
+      RPC_5042002: ${uniresolver_driver_did_aip_rpcUrlArcTestnet}
   driver-did-lit:
     image: ibct/driver-did-lit:0.1.1
     environment:
@@ -230,10 +264,6 @@ services:
     ports:
       - "8122:8121"
     command: start
-  driver-did-oyd:
-    image: oydeu/oydid-resolver:v0.4.5
-    ports:
-      - "8124:3000"
   driver-did-moncon:
     image: camicasii/didresolver-g
     ports:
@@ -242,10 +272,6 @@ services:
     image: docknetwork/dock-did-driver:2.0.2
     ports:
       - "8099:8080"
-  mydata-did-driver:
-    image: igrantio/uni-resolver-driver-did-mydata:1.3
-    ports:
-      - "8126:8080"
   driver-did-dns:
     image: universalresolver/driver-did-dns:latest
     environment:
@@ -335,19 +361,15 @@ services:
     ports:
       - "8145:8080"
   driver-did-keri:
-    image: gleif/did-keri-resolver-service:latest
+    image: gleif/did-webs-resolver-service:0.2.7
     ports:
-      - "8146:7678"
+      - "8146:7677"
   driver-did-webs:
-    image: gleif/did-webs-resolver-service:iiw37
+    image: gleif/did-webs-resolver-service:0.2.7
     ports:
       - "8147:7677"
-  driver-did-content:
-    image: kataru/content-did-driver:0.1.0
-    ports:
-      - "8148:8888"
   driver-did-algo:
-    image: ghcr.io/algorandfoundation/did-algo:v1.0.0
+    image: ghcr.io/algorandfoundation/did-algo:v1.1.0
     ports:
       - "8149:9091"
   driver-did-itn:
@@ -357,19 +379,13 @@ services:
     environment:
       DID_RESOLVER_URL: ${uniresolver_driver_did_itn_resolverUrl}
   driver-did-iota:
-    image: iotaledger/uni-resolver-driver-iota:0.1.2
+    image: iotaledger/uni-resolver-driver-iota:0.2
     ports:
       - "8151:8080"
     environment:
-      IOTA_NODE_ENDPOINT: ${uniresolver_driver_did_iota_iotaNodeEndpoint}
-      IOTA_NODE_AUTH_TOKEN: ${uniresolver_driver_did_iota_iotaNodeAuthToken}
-      IOTA_SMR_NODE_ENDPOINT: ${uniresolver_driver_did_iota_smrNodeEndpoint}
-      IOTA_SMR_NODE_AUTH_TOKEN: ${uniresolver_driver_did_iota_smrNodeAuthToken}
-      IOTA_CUSTOM_NETWORK_NAME: ${uniresolver_driver_did_iota_customNetworkName}
-      IOTA_CUSTOM_NODE_ENDPOINT: ${uniresolver_driver_did_iota_customNodeEndpoint}
-      IOTA_CUSTOM_NODE_AUTH_TOKEN: ${uniresolver_driver_did_iota_customNodeAuthToken}
+      NETWORK: ${uniresolver_driver_did_iota_network}
   driver-did-iden3:
-    image: ghcr.io/iden3/driver-did-iden3:v0.0.8
+    image: ghcr.io/iden3/driver-did-iden3:v1.0.6
     ports:
       - "8152:8080"
   driver-did-prism:
@@ -377,15 +393,15 @@ services:
     ports:
       - "8153:9090"
   driver-did-webvh:
-    image: ghcr.io/decentralized-identity/uni-resolver-driver-did-webvh:main
+    image: ghcr.io/decentralized-identity/uni-resolver-driver-did-webvh:v2.8.0-fe75eab
     ports:
       - "8154:8080"
   driver-did-quarkid:
-    image:  quarkid/api-proxy:latest
+    image: quarkid/api-proxy:latest
     ports:
       - 8155:8080
     environment:
-              #- NODE_1_URL:https://quarkid-main.extrimian.com/
+      #- NODE_1_URL:https://quarkid-main.extrimian.com/
       NODE_1_URL: ${uniresolver_driver_did_quarkid_node_url} #https://lbquarkid2.extrimian.com/
       NODE_1_PATTERN: ${uniresolver_driver_did_quarkid_node_pattern} #did:quarkid
       NODE_1_BEHAVIOR: ${uniresolver_driver_did_quarkid_node_behavior} #1
@@ -394,7 +410,7 @@ services:
     image: ghcr.io/jupitermetalabs/uni-resolver-driver-did-jmdt:0.1.0
     build: ./driver-did-jmdt
     ports:
-      - "8161:8080"
+      - "8199:8080"
     environment:
       JMDT_RPC_URL: ${uniresolver_driver_did_jmdt_rpc_url}
       JMDT_CHAIN_ID: ${uniresolver_driver_did_jmdt_chain_id}
@@ -402,3 +418,161 @@ services:
     image: teleinfo/driver-did-cndid:v1.0.0
     ports:
       - "8160:8080"
+  driver-did-btcr2:
+    image: universalresolver/driver-did-btcr2:0.5.0-4f1406a
+    ports:
+      - "8161:8080"
+
+  driver-did-tgrid:
+    image: trustgrid01/uni-resolver-driver-did-tgrid:v1
+    ports:
+      - "8080:8080"
+
+  driver-did-near:
+    image: ghcr.io/kaytrust/driver-did-near:2.0.0
+    environment:
+      CONTRACT_ID: ${uniresolver_driver_did_near_contract_id}
+      RPC_URL: ${uniresolver_driver_did_near_rpc_url}
+      NETWORK_ID: ${uniresolver_driver_did_near_network_id}
+    ports:
+      - "8162:8000"
+
+  driver-did-empe:
+    image: ghcr.io/empe-io/uni-resolver-driver-did-empe:latest
+    environment:
+      DID_METHODS: ${uniresolver_driver_did_empe_did_methods}
+    ports:
+      - "8163:8080"
+
+  driver-did-bsv:
+    image: teranodegroup/universalresolver:1.3.1-RC-v10-g06ab24e
+    ports:
+      - "8115:9115"
+
+  driver-did-andorra:
+    image: davidgbvargroup/uni-resolver-driver-did-andorra:1.0.1
+    ports:
+      - "8164:8080"
+
+  driver-did-hedera:
+    image: ghcr.io/hiero-ledger/uni-resolver-driver-did-hedera:v0.1.7-8ae3a53
+    ports:
+      - "8165:8080"
+
+  driver-did-nda:
+    image: ghcr.io/pilacorp/driver-did-nda:1.0.0
+    ports:
+      - "8166:8080"
+
+  driver-did-art:
+    image: worthyopponent30/did-art-resolver:v1.0.0
+    ports:
+      - "8180:8081"
+    environment:
+      RESOLVER_API_URL: ${uniresolver_driver_did_art_RESOLVER_API_URL}
+
+  driver-did-nfd:
+    image: txnlab/did-nfd-resolver:0.1.1
+    ports:
+      - "8167:8080"
+    environment:
+      ALGOD_URL: ${uniresolver_driver_did_nfd_algod_url}
+      ALGOD_TOKEN: ${uniresolver_driver_did_nfd_algod_token}
+
+  driver-did-soul:
+    image: soulverse/uni-resolver-driver-did-soul:latest
+    ports:
+      - "8168:8080"
+
+  driver-did-bluchain:
+    image: bluchain/did-driver-bluchain:v1.0.0
+    environment:
+      BASE_URL: ${uniresolver_driver_did_bluchain_BASE_URL}
+      PORT: 8080
+    ports:
+      - "8168:8080"
+      
+  driver-did-webplus:
+    image: ghcr.io/ledgerdomain/did-webplus-urd:v0.7.0
+    environment:
+      DID_WEBPLUS_URD_DATABASE_URL: ${uniresolver_driver_did_webplus_DID_WEBPLUS_URD_DATABASE_URL}
+      DID_WEBPLUS_URD_LISTEN_PORT: ${uniresolver_driver_did_webplus_DID_WEBPLUS_URD_LISTEN_PORT}
+      DID_WEBPLUS_URD_LOG_FORMAT: ${uniresolver_driver_did_webplus_DID_WEBPLUS_URD_LOG_FORMAT}
+      RUST_BACKTRACE: ${uniresolver_driver_did_webplus_RUST_BACKTRACE}
+      RUST_LOG: ${uniresolver_driver_did_webplus_RUST_LOG}
+    ports:
+      - "8168:80"
+
+  driver-did-cid:
+    image: ghcr.io/archetech/uni-resolver-driver-did-cid:0.2.1
+    environment:
+      ARCHON_GATEKEEPER_URL: ${uniresolver_driver_did_cid_gatekeeper_url}
+    ports:
+      - "4250:4250"
+
+  driver-did-omn:
+    image: ghcr.io/omnioneid/driver-did-omn:1.0.0
+    environment:
+      uniresolver_driver_did_omn_opendid_testnet_network_url: ${uniresolver_driver_did_omn_opendid_testnet_network_url}
+      uniresolver_driver_did_omn_opendid_testnet_contract_address: ${uniresolver_driver_did_omn_opendid_testnet_contract_address}
+      uniresolver_driver_did_omn_opendid_testnet_chain_id: ${uniresolver_driver_did_omn_opendid_testnet_chain_id}
+      uniresolver_driver_did_omn_opendid_testnet_gas_limit: ${uniresolver_driver_did_omn_opendid_testnet_gas_limit}
+      uniresolver_driver_did_omn_opendid_testnet_gas_price: ${uniresolver_driver_did_omn_opendid_testnet_gas_price}
+      uniresolver_driver_did_omn_opendid_testnet_connection_timeout: ${uniresolver_driver_did_omn_opendid_testnet_connection_timeout}
+      uniresolver_driver_did_omn_opendid_mainnet_network_url: ${uniresolver_driver_did_omn_opendid_mainnet_network_url}
+      uniresolver_driver_did_omn_opendid_mainnet_contract_address: ${uniresolver_driver_did_omn_opendid_mainnet_contract_address}
+      uniresolver_driver_did_omn_opendid_mainnet_chain_id: ${uniresolver_driver_did_omn_opendid_mainnet_chain_id}
+      uniresolver_driver_did_omn_opendid_mainnet_gas_limit: ${uniresolver_driver_did_omn_opendid_mainnet_gas_limit}
+      uniresolver_driver_did_omn_opendid_mainnet_gas_price: ${uniresolver_driver_did_omn_opendid_mainnet_gas_price}
+      uniresolver_driver_did_omn_opendid_mainnet_connection_timeout: ${uniresolver_driver_did_omn_opendid_mainnet_connection_timeout}
+    ports:
+      - "8169:8080"
+
+  driver-did-uuid:
+    image: ghcr.io/worldresolvable/uni-resolver-driver-did-uuid:0.1.0
+    ports:
+      - "8181:8080"
+
+  driver-did-ixo:
+    image: ghcr.io/ixofoundation/ixo-did-resolver:v0.1.5
+    environment:
+      RPC_ENDPOINT: ${uniresolver_driver_did_ixo_rpc_endpoint}
+    ports:
+      - "8181:8080"
+
+  driver-did-stellar:
+    image: ghcr.io/acta-team/driver-did-stellar:0.1.0
+    ports:
+      - "8169:8080"
+
+  driver-did-definitiveid:
+    image: davidgbvargroup/uni-resolver-driver-did-definitiveid:0.1.0
+    ports:
+      - "8169:8080"
+
+  driver-did-xny:
+    image: ghcr.io/humanbased-ai/xny-did-resolver:1.0.1
+    ports:
+      - "8181:8080"
+
+  driver-did-moltrust:
+    # Pinned by digest: this is the build running at uresolver.moltrust.ch, and a
+    # tag can be moved under a consumer while a digest cannot.
+    image: moltrust/driver-did-moltrust@sha256:e06a5cb265f37e79c7ac16f0a887e48f4173b44734b4d3295f49bd735264c4ce
+    ports:
+      - "8170:8080"
+
+  driver-did-neuralkey:
+    image: heanmengfong/neuralkey-did-driver:1.0.0
+    ports:
+      - "8169:8080"
+
+  driver-did-cimd:
+    image: ghcr.io/shlee1223/uni-resolver-driver-did-cimd:0.1.0
+    ports:
+      - "8171:8080"
+
+  driver-did-content:
+    image: kataru/content-did-driver:0.2.0
+    ports:
+      - "8148:8080"

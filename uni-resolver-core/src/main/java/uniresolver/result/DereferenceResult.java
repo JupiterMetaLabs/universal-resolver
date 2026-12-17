@@ -3,14 +3,13 @@ package uniresolver.result;
 import com.fasterxml.jackson.annotation.*;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.apache.commons.codec.DecoderException;
 import org.apache.commons.codec.binary.Hex;
-import org.apache.http.entity.ContentType;
+import org.apache.hc.core5.http.ContentType;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -19,12 +18,13 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown=true)
 public class DereferenceResult implements Result {
 
-	public static final String MEDIA_TYPE = "application/ld+json;profile=\"https://w3id.org/did-url-dereferencing\"";
+	public static final String MEDIA_TYPE = "application/did-url-dereferencing";
 	public static final ContentType CONTENT_TYPE = ContentType.parse(MEDIA_TYPE);
 
-	private static final URI DEFAULT_JSONLD_CONTEXT = URI.create("https://w3id.org/did-resolution/v1");
+	public static final String LEGACY_MEDIA_TYPE = "application/ld+json;profile=\"https://w3id.org/did-url-dereferencing\"";
+	public static final ContentType LEGACY_CONTENT_TYPE = ContentType.parse(LEGACY_MEDIA_TYPE);
 
-	private static final ObjectMapper objectMapper = new ObjectMapper();
+	private static final JsonMapper jsonMapper = JsonMapper.builder().build();
 
 	@JsonProperty("dereferencingMetadata")
 	private Map<String, Object> dereferencingMetadata;
@@ -78,30 +78,25 @@ public class DereferenceResult implements Result {
 	 */
 
 	public static DereferenceResult fromJson(String json) throws IOException {
-		return objectMapper.readValue(json, DereferenceResult.class);
+		return jsonMapper.readValue(json, DereferenceResult.class);
 	}
 
 	public static DereferenceResult fromJson(Reader reader) throws IOException {
-		return objectMapper.readValue(reader, DereferenceResult.class);
+		return jsonMapper.readValue(reader, DereferenceResult.class);
 	}
 
 	@Override
 	public Map<String, Object> toMap() {
-		return objectMapper.convertValue(this, LinkedHashMap.class);
+		return jsonMapper.convertValue(this, LinkedHashMap.class);
 	}
 
 	@Override
 	public String toJson() {
 		try {
-			return objectMapper.writeValueAsString(this);
+			return jsonMapper.writeValueAsString(this);
 		} catch (JsonProcessingException ex) {
 			throw new RuntimeException("Cannot write JSON: " + ex.getMessage(), ex);
 		}
-	}
-
-	@Override
-	public URI getDefaultContext() {
-		return DEFAULT_JSONLD_CONTEXT;
 	}
 
 	@Override
@@ -133,7 +128,7 @@ public class DereferenceResult implements Result {
 			return null;
 		} else {
 			try {
-				try (JsonParser jsonParser = objectMapper.getFactory().createParser(this.getContent())) {
+				try (JsonParser jsonParser = jsonMapper.getFactory().createParser(this.getContent())) {
 					if (jsonParser.readValueAsTree() != null) return new String(this.getContent(), StandardCharsets.UTF_8);
 				}
 			} catch (IOException ignored) {
@@ -167,17 +162,6 @@ public class DereferenceResult implements Result {
 	@JsonSetter("contentMetadata")
 	public final void setContentMetadata(Map<String, Object> contentMetadata) {
 		this.contentMetadata = contentMetadata;
-	}
-
-	/*
-	 * Helper methods
-	 */
-
-	@JsonIgnore
-	public static boolean isMediaType(ContentType mediaType) {
-		boolean isResolveResultMimeTypeEquals = CONTENT_TYPE.getMimeType().equals(mediaType.getMimeType());
-		boolean isResolveResultProfileEquals = CONTENT_TYPE.getParameter("profile").equals(mediaType.getParameter("profile"));
-		return isResolveResultMimeTypeEquals && isResolveResultProfileEquals;
 	}
 
 	/*
