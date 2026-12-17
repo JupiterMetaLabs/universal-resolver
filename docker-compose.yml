@@ -408,7 +408,6 @@ services:
       UV_THREADPOOL_SIZE: ${uniresolver_driver_did_quarkid_node_threadpool_size} #240000
   driver-did-jmdt:
     image: ghcr.io/jupitermetalabs/uni-resolver-driver-did-jmdt:0.1.0
-    build: ./driver-did-jmdt
     ports:
       - "8199:8080"
     environment:
