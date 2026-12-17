@@ -1,92 +1,125 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-
-	pb "github.com/JupiterMetaLabs/universal-resolver/driver-did-jmdt/proto"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
 )
 
 var errNotFound = errors.New("not found")
+
+// errMethodMissing means the node answered -32601: it runs a jmdn release
+// without jmdt_getDID.
+var errMethodMissing = errors.New("the JMDN node does not offer jmdt_getDID")
+
+// maxRPCResponse bounds how much of a node's answer is read.
+const maxRPCResponse = 1 << 20
 
 // Node looks up a DID on a JMDN node.
 type Node interface {
 	GetDID(ctx context.Context, did string) (*AccountRecord, error)
 }
 
-// GRPCNode calls a JMDN node's DIDService.GetDID (spec section 3, Read).
-type GRPCNode struct {
-	client pb.DIDServiceClient
-	token  string
+// RPCNode calls jmdt_getDID on a JMDN node's public JSON-RPC endpoint
+// (docs/rpc-jmdt.md in jmdn). The call is one indexed account read on the node.
+type RPCNode struct {
+	url    string
+	client *http.Client
 }
 
-type NodeConfig struct {
-	Endpoint string // host:port of the node's DID gRPC listener (ports.did, default 15052)
-	TLS      bool
-	CAFile   string // optional PEM bundle; system roots are used when empty
-	Token    string // optional; sent as "authorization: Bearer <token>" (did_service auth_type token/hybrid)
+// NewRPCNode checks the endpoint and returns a client for it.
+func NewRPCNode(endpoint string, client *http.Client) (*RPCNode, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return nil, fmt.Errorf("JMDT_RPC_URL %q is not an http(s) URL", endpoint)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 15 * time.Second}
+	}
+	return &RPCNode{url: endpoint, client: client}, nil
 }
 
-func DialNode(cfg NodeConfig) (*GRPCNode, *grpc.ClientConn, error) {
-	if cfg.Endpoint == "" {
-		return nil, nil, errors.New("JMDT_DID_GRPC_ENDPOINT is not set")
-	}
-	var creds credentials.TransportCredentials
-	if cfg.TLS {
-		tc := &tls.Config{MinVersion: tls.VersionTLS12}
-		if cfg.CAFile != "" {
-			pem, err := os.ReadFile(cfg.CAFile)
-			if err != nil {
-				return nil, nil, fmt.Errorf("read CA file: %w", err)
-			}
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM(pem) {
-				return nil, nil, errors.New("CA file holds no PEM certificates")
-			}
-			tc.RootCAs = pool
-		}
-		creds = credentials.NewTLS(tc)
-	} else {
-		creds = insecure.NewCredentials()
-	}
-	conn, err := grpc.NewClient(cfg.Endpoint, grpc.WithTransportCredentials(creds))
-	if err != nil {
-		return nil, nil, err
-	}
-	return NewGRPCNode(conn, cfg.Token), conn, nil
+type rpcRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int    `json:"id"`
+	Method  string `json:"method"`
+	Params  []any  `json:"params"`
 }
 
-func NewGRPCNode(conn grpc.ClientConnInterface, token string) *GRPCNode {
-	return &GRPCNode{client: pb.NewDIDServiceClient(conn), token: token}
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
 }
 
-func (n *GRPCNode) GetDID(ctx context.Context, did string) (*AccountRecord, error) {
-	if n.token != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+n.token)
-	}
-	resp, err := n.client.GetDID(ctx, &pb.GetDIDRequest{Did: did})
+type rpcResponse struct {
+	Result json.RawMessage `json:"result"`
+	Error  *rpcError       `json:"error"`
+}
+
+// didRecordJSON is the jmdt_getDID result.
+type didRecordJSON struct {
+	DID         string `json:"did"`
+	Address     string `json:"address"`
+	AccountType string `json:"accountType"`
+	Created     string `json:"created"`
+	Updated     string `json:"updated"`
+}
+
+func (n *RPCNode) GetDID(ctx context.Context, did string) (*AccountRecord, error) {
+	body, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: 1, Method: "jmdt_getDID", Params: []any{did}})
 	if err != nil {
 		return nil, err
 	}
-	// JMDN v3 answers exists=false for any lookup failure, so "not found" here
-	// can also hide a node-side error. There is no way to tell them apart.
-	if !resp.GetExists() || resp.GetDidInfo() == nil {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "uni-resolver-driver-did-jmdt")
+
+	resp, err := n.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxRPCResponse))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("node answered HTTP %d", resp.StatusCode)
+	}
+
+	var rr rpcResponse
+	if err := json.Unmarshal(raw, &rr); err != nil {
+		return nil, fmt.Errorf("node answer is not JSON-RPC: %w", err)
+	}
+	if rr.Error != nil {
+		if rr.Error.Code == -32601 {
+			return nil, errMethodMissing
+		}
+		return nil, fmt.Errorf("node error %d: %s", rr.Error.Code, rr.Error.Message)
+	}
+	// jmdt_getDID answers null for a DID no account has; a failed read is an
+	// error, never null.
+	if len(rr.Result) == 0 || string(rr.Result) == "null" {
 		return nil, errNotFound
 	}
-	info := resp.GetDidInfo()
+	var rec didRecordJSON
+	if err := json.Unmarshal(rr.Result, &rec); err != nil {
+		return nil, fmt.Errorf("jmdt_getDID result: %w", err)
+	}
 	return &AccountRecord{
-		DID:         info.GetDid(),
-		Address:     info.GetPublicKey(),
-		CreatedAt:   info.GetCreatedAt(),
-		UpdatedAt:   info.GetUpdatedAt(),
-		AccountType: info.GetAccountType(),
+		DID:         rec.DID,
+		Address:     rec.Address,
+		AccountType: rec.AccountType,
+		Created:     rec.Created,
+		Updated:     rec.Updated,
 	}, nil
 }

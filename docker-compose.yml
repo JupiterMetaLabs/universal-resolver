@@ -396,9 +396,7 @@ services:
     ports:
       - "8161:8080"
     environment:
-      JMDT_DID_GRPC_ENDPOINT: ${uniresolver_driver_did_jmdt_grpc_endpoint}
-      JMDT_DID_GRPC_TLS: ${uniresolver_driver_did_jmdt_grpc_tls}
-      JMDT_DID_GRPC_TOKEN: ${uniresolver_driver_did_jmdt_grpc_token}
+      JMDT_RPC_URL: ${uniresolver_driver_did_jmdt_rpc_url}
       JMDT_CHAIN_ID: ${uniresolver_driver_did_jmdt_chain_id}
   driver-did-cndid:
     image: teleinfo/driver-did-cndid:v1.0.0

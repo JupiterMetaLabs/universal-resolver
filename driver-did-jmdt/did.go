@@ -80,13 +80,14 @@ func checksumAddress(addr string) string {
 	return "0x" + string(out)
 }
 
-// AccountRecord is what a JMDN node returns from DIDService.GetDID.
+// AccountRecord is what a JMDN node returns from jmdt_getDID. Created and
+// Updated are RFC 3339 UTC, empty when the node stored none.
 type AccountRecord struct {
 	DID         string
-	Address     string // GetDID's public_key field carries the account address
-	CreatedAt   int64
-	UpdatedAt   int64
+	Address     string
 	AccountType string
+	Created     string
+	Updated     string
 }
 
 // buildDocument follows the method spec's proposed resolver (section 3, Read):
@@ -113,11 +114,11 @@ func buildDocument(p *ParsedDID, chainID string) map[string]any {
 
 func buildDocumentMetadata(rec *AccountRecord) map[string]any {
 	md := map[string]any{}
-	if rec.CreatedAt > 0 {
-		md["created"] = unixToXSD(rec.CreatedAt)
+	if created, ok := xsdTime(rec.Created); ok {
+		md["created"] = created
 	}
-	if rec.UpdatedAt > 0 && rec.UpdatedAt != rec.CreatedAt {
-		md["updated"] = unixToXSD(rec.UpdatedAt)
+	if updated, ok := xsdTime(rec.Updated); ok && rec.Updated != rec.Created {
+		md["updated"] = updated
 	}
 	if rec.AccountType != "" {
 		md["accountType"] = rec.AccountType
@@ -125,10 +126,15 @@ func buildDocumentMetadata(rec *AccountRecord) map[string]any {
 	return md
 }
 
-// unixToXSD accepts seconds or milliseconds since the epoch.
-func unixToXSD(ts int64) string {
-	if ts > 1e12 {
-		return time.UnixMilli(ts).UTC().Format(time.RFC3339)
+// xsdTime re-renders an RFC 3339 time from the node as UTC to the second,
+// the form DID document metadata uses. A value that does not parse is left out.
+func xsdTime(s string) (string, bool) {
+	if s == "" {
+		return "", false
 	}
-	return time.Unix(ts, 0).UTC().Format(time.RFC3339)
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return "", false
+	}
+	return t.UTC().Truncate(time.Second).Format(time.RFC3339), true
 }

@@ -1,6 +1,7 @@
 // Command driver-did-jmdt is a Universal Resolver driver for the did:jmdt
-// DID method. It resolves an identifier by calling DIDService.GetDID on a
-// JMDN node and builds a DID document as the method specification proposes.
+// DID method. It resolves an identifier by calling jmdt_getDID on a JMDN
+// node's JSON-RPC endpoint and builds a DID document as the method
+// specification proposes.
 package main
 
 import (
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -25,25 +25,20 @@ type Server struct {
 }
 
 func main() {
-	cfg := NodeConfig{
-		Endpoint: os.Getenv("JMDT_DID_GRPC_ENDPOINT"),
-		TLS:      envBool("JMDT_DID_GRPC_TLS", true),
-		CAFile:   os.Getenv("JMDT_DID_GRPC_CA_FILE"),
-		Token:    os.Getenv("JMDT_DID_GRPC_TOKEN"),
-	}
-	node, conn, err := DialNode(cfg)
+	endpoint := envOr("JMDT_RPC_URL", "https://mainnetrpc.jmdt.io")
+	timeout := envDuration("JMDT_DID_TIMEOUT", 10*time.Second)
+	node, err := NewRPCNode(endpoint, &http.Client{Timeout: timeout})
 	if err != nil {
 		log.Fatalf("driver-did-jmdt: %v", err)
 	}
-	defer conn.Close()
 
 	s := &Server{
 		node:    node,
 		chainID: envOr("JMDT_CHAIN_ID", "7000700"),
-		timeout: envDuration("JMDT_DID_TIMEOUT", 10*time.Second),
+		timeout: timeout,
 	}
 	addr := ":" + envOr("PORT", "8080")
-	log.Printf("driver-did-jmdt listening on %s, node %s (tls=%v)", addr, cfg.Endpoint, cfg.TLS)
+	log.Printf("driver-did-jmdt listening on %s, node %s", addr, endpoint)
 	srv := &http.Server{Addr: addr, Handler: s.Routes(), ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(srv.ListenAndServe())
 }
@@ -86,8 +81,12 @@ func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errNotFound):
 		writeResult(w, http.StatusNotFound, did, nil, nil, "notFound", "no account on JMDT carries this DID")
 		return
+	case errors.Is(err, errMethodMissing):
+		log.Printf("jmdt_getDID %s: %v", did, err)
+		writeResult(w, http.StatusInternalServerError, did, nil, nil, "internalError", "the JMDN node does not support DID lookups yet")
+		return
 	case err != nil:
-		log.Printf("GetDID %s: %v", did, err)
+		log.Printf("jmdt_getDID %s: %v", did, err)
 		writeResult(w, http.StatusInternalServerError, did, nil, nil, "internalError", "JMDN node lookup failed")
 		return
 	}
@@ -140,13 +139,6 @@ func methodOf(did string) string {
 
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
-		return v
-	}
-	return def
-}
-
-func envBool(k string, def bool) bool {
-	if v, err := strconv.ParseBool(os.Getenv(k)); err == nil {
 		return v
 	}
 	return def

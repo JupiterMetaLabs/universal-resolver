@@ -1,50 +1,68 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	pb "github.com/JupiterMetaLabs/universal-resolver/driver-did-jmdt/proto"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 )
 
-// fakeNode mimics JMDN v3's DIDService.GetDID: the account table is matched
-// with LOWER(did_address) = LOWER($1) OR LOWER(address) = LOWER($1), and any
-// miss answers exists=false.
-type fakeNode struct {
-	pb.UnimplementedDIDServiceServer
-	accounts  []*pb.DIDInfo
-	wantToken string
-	fail      bool
+// fakeAccount is one row of the fake node's account table.
+type fakeAccount struct {
+	DID, Address, AccountType, Created, Updated string
 }
 
-func (f *fakeNode) GetDID(ctx context.Context, req *pb.GetDIDRequest) (*pb.DIDResponse, error) {
-	if f.fail {
-		return nil, status.Error(codes.Unavailable, "db down")
+// fakeNode mimics jmdn's jmdt_getDID: the account table is matched with
+// LOWER(did_address) = LOWER($1), the stored DID is returned as stored, a miss
+// is null, and a read failure is a -32000 error.
+type fakeNode struct {
+	accounts []fakeAccount
+	fail     bool // answer -32000, as a node whose database is down
+	old      bool // answer -32601, as a node without jmdt_getDID
+	status   int  // answer this HTTP status instead
+	gotBody  string
+}
+
+func (f *fakeNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	f.gotBody = string(b)
+	if f.status != 0 {
+		w.WriteHeader(f.status)
+		return
 	}
-	if f.wantToken != "" {
-		md, _ := metadata.FromIncomingContext(ctx)
-		if got := md.Get("authorization"); len(got) == 0 || got[0] != "Bearer "+f.wantToken {
-			return nil, status.Error(codes.Unauthenticated, "Authorization token required")
+	var req struct {
+		ID     any    `json:"id"`
+		Method string `json:"method"`
+		Params []any  `json:"params"`
+	}
+	_ = json.Unmarshal(b, &req)
+	reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
+	switch {
+	case f.old || req.Method != "jmdt_getDID":
+		reply["error"] = map[string]any{"code": -32601, "message": "method not found"}
+	case f.fail:
+		reply["error"] = map[string]any{"code": -32000, "message": "internal error (ref abc)"}
+	default:
+		did, _ := req.Params[0].(string)
+		reply["result"] = nil
+		for _, a := range f.accounts {
+			if strings.EqualFold(a.DID, did) {
+				rec := map[string]any{"did": a.DID, "address": a.Address, "accountType": a.AccountType}
+				if a.Created != "" {
+					rec["created"] = a.Created
+				}
+				if a.Updated != "" {
+					rec["updated"] = a.Updated
+				}
+				reply["result"] = rec
+			}
 		}
 	}
-	for _, a := range f.accounts {
-		if strings.EqualFold(a.Did, req.Did) || strings.EqualFold(a.PublicKey, req.Did) {
-			return &pb.DIDResponse{Exists: true, DidInfo: a}, nil
-		}
-	}
-	return &pb.DIDResponse{Exists: false, DidInfo: &pb.DIDInfo{Did: req.Did}}, nil
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 const (
@@ -52,32 +70,24 @@ const (
 	legacyAddr   = "0x146aaf60d86692f5a7cf4764761de61aaec5b4b5"
 )
 
-func newTestServer(t *testing.T, f *fakeNode, token string) *httptest.Server {
+func newTestServer(t *testing.T, f *fakeNode) *httptest.Server {
 	t.Helper()
-	lis := bufconn.Listen(1 << 20)
-	gs := grpc.NewServer()
-	pb.RegisterDIDServiceServer(gs, f)
-	go func() { _ = gs.Serve(lis) }()
-	t.Cleanup(gs.Stop)
-
-	conn, err := grpc.NewClient("passthrough:///bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ns := httptest.NewServer(f)
+	t.Cleanup(ns.Close)
+	node, err := NewRPCNode(ns.URL, ns.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
-
-	s := &Server{node: NewGRPCNode(conn, token), chainID: "7000700", timeout: 5 * time.Second}
+	s := &Server{node: node, chainID: "7000700", timeout: 5 * time.Second}
 	hs := httptest.NewServer(s.Routes())
 	t.Cleanup(hs.Close)
 	return hs
 }
 
 func defaultFake() *fakeNode {
-	return &fakeNode{accounts: []*pb.DIDInfo{
-		{Did: "did:jmdt:metamask:" + addrChecksum, PublicKey: addrChecksum, CreatedAt: 1765800000, UpdatedAt: 1765900000, AccountType: "eoa"},
-		{Did: "did:jmdn:" + legacyAddr, PublicKey: checksumAddress(legacyAddr), CreatedAt: 1762319781, UpdatedAt: 1762319781},
+	return &fakeNode{accounts: []fakeAccount{
+		{DID: "did:jmdt:metamask:" + addrChecksum, Address: addrChecksum, AccountType: "did", Created: "2025-12-15T12:00:00Z", Updated: "2025-12-16T15:46:40Z"},
+		{DID: "did:jmdn:" + legacyAddr, Address: checksumAddress(legacyAddr), AccountType: "did", Created: "2025-11-05T05:16:21Z", Updated: "2025-11-05T05:16:21Z"},
 	}}
 }
 
@@ -105,7 +115,7 @@ func resolve(t *testing.T, hs *httptest.Server, did string) (int, result) {
 }
 
 func TestResolveFound(t *testing.T) {
-	hs := newTestServer(t, defaultFake(), "")
+	hs := newTestServer(t, defaultFake())
 	for _, did := range []string{
 		"did:jmdt:metamask:" + addrChecksum,
 		"did:jmdt:metamask:" + strings.ToLower(addrChecksum),
@@ -131,7 +141,7 @@ func TestResolveFound(t *testing.T) {
 }
 
 func TestResolveLegacy(t *testing.T) {
-	hs := newTestServer(t, defaultFake(), "")
+	hs := newTestServer(t, defaultFake())
 	code, r := resolve(t, hs, "did:jmdn:"+legacyAddr)
 	if code != 200 {
 		t.Fatalf("status %d %v", code, r.DidResolutionMetadata)
@@ -139,7 +149,7 @@ func TestResolveLegacy(t *testing.T) {
 }
 
 func TestResolveErrors(t *testing.T) {
-	hs := newTestServer(t, defaultFake(), "")
+	hs := newTestServer(t, defaultFake())
 	cases := []struct {
 		did  string
 		code int
@@ -163,22 +173,75 @@ func TestResolveErrors(t *testing.T) {
 	}
 }
 
-func TestToken(t *testing.T) {
+func TestRequestShape(t *testing.T) {
 	f := defaultFake()
-	f.wantToken = "s3cret"
-	if code, _ := resolve(t, newTestServer(t, f, "s3cret"), "did:jmdt:metamask:"+addrChecksum); code != 200 {
-		t.Fatalf("with token: %d", code)
+	did := "did:jmdt:metamask:" + strings.ToLower(addrChecksum)
+	if code, _ := resolve(t, newTestServer(t, f), did); code != 200 {
+		t.Fatalf("status %d", code)
 	}
-	if code, r := resolve(t, newTestServer(t, f, ""), "did:jmdt:metamask:"+addrChecksum); code != 500 || r.DidResolutionMetadata["error"] != "internalError" {
-		t.Fatalf("without token: %d %v", code, r.DidResolutionMetadata)
+	var req map[string]any
+	if err := json.Unmarshal([]byte(f.gotBody), &req); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := req["params"].([]any)
+	if req["jsonrpc"] != "2.0" || req["method"] != "jmdt_getDID" || len(params) != 1 || params[0] != did {
+		t.Fatalf("request %s", f.gotBody)
+	}
+}
+
+func TestMetadata(t *testing.T) {
+	code, r := resolve(t, newTestServer(t, defaultFake()), "did:jmdt:metamask:"+addrChecksum)
+	if code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	md := r.DidDocumentMetadata
+	if md["created"] != "2025-12-15T12:00:00Z" || md["updated"] != "2025-12-16T15:46:40Z" || md["accountType"] != "did" {
+		t.Fatalf("metadata %v", md)
+	}
+	// Same created and updated: no "updated".
+	code, r = resolve(t, newTestServer(t, defaultFake()), "did:jmdn:"+legacyAddr)
+	if code != 200 || r.DidDocumentMetadata["updated"] != nil {
+		t.Fatalf("legacy: %d %v", code, r.DidDocumentMetadata)
+	}
+}
+
+func TestNodeFailures(t *testing.T) {
+	for name, f := range map[string]*fakeNode{
+		"read error":     {fail: true},
+		"no jmdt_getDID": {old: true},
+		"http 502":       {status: http.StatusBadGateway},
+	} {
+		code, r := resolve(t, newTestServer(t, f), "did:jmdt:metamask:"+addrChecksum)
+		if code != 500 || r.DidResolutionMetadata["error"] != "internalError" {
+			t.Errorf("%s: got %d %v", name, code, r.DidResolutionMetadata)
+		}
+	}
+	_, r := resolve(t, newTestServer(t, &fakeNode{old: true}), "did:jmdt:metamask:"+addrChecksum)
+	if msg, _ := r.DidResolutionMetadata["errorMessage"].(string); !strings.Contains(msg, "does not support DID lookups") {
+		t.Errorf("old node message %q", msg)
 	}
 }
 
 func TestNodeDown(t *testing.T) {
-	f := defaultFake()
-	f.fail = true
-	if code, r := resolve(t, newTestServer(t, f, ""), "did:jmdt:metamask:"+addrChecksum); code != 500 || r.DidResolutionMetadata["error"] != "internalError" {
+	ns := httptest.NewServer(defaultFake())
+	url := ns.URL
+	ns.Close()
+	node, err := NewRPCNode(url, &http.Client{Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer((&Server{node: node, chainID: "7000700", timeout: 2 * time.Second}).Routes())
+	defer hs.Close()
+	if code, r := resolve(t, hs, "did:jmdt:metamask:"+addrChecksum); code != 500 || r.DidResolutionMetadata["error"] != "internalError" {
 		t.Fatalf("got %d %v", code, r.DidResolutionMetadata)
+	}
+}
+
+func TestBadEndpoint(t *testing.T) {
+	for _, u := range []string{"", "mainnetrpc.jmdt.io", "ftp://x", "https://"} {
+		if _, err := NewRPCNode(u, nil); err == nil {
+			t.Errorf("%q accepted", u)
+		}
 	}
 }
 
