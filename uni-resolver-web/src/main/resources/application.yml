@@ -358,10 +358,12 @@ uniresolver:
       url: ${uniresolver_web_driver_url_did_quarkid:http://driver-did-quarkid:8080/}
       testIdentifiers:
         - did:quarkid:EiA9SoiWkqduxPJcVk3UVoUGWm3WL2S6mox3qH3AWVCwMQ
-    - pattern: "^(did:zkjm:.+)$"
-      url: ${uniresolver_web_driver_url_did_zkjm:http://driver-did-zkjm:8080/}
+    - pattern: "^(did:jmdt:.+)$"
+      url: ${uniresolver_web_driver_url_did_jmdt:http://driver-did-jmdt:8080/}
       testIdentifiers:
-        - "did:zkjm:mainnet:00925166B335cCe0149E4a91607F770d3CbdEc53"
+        - "did:jmdt:metamask:0x930Bb547D78d08114732977e80763B2E145f0E39"
+    - pattern: "^(did:jmdn:.+)$"
+      url: ${uniresolver_web_driver_url_did_jmdt:http://driver-did-jmdt:8080/}
     - pattern: "^(did:iden3:.+)$"
       url: ${uniresolver_web_driver_url_did_iden3:http://driver-did-iden3:8080/}
       propertiesEndpoint: "true"
