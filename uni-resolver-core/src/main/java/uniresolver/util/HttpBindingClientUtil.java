@@ -1,24 +1,30 @@
 package uniresolver.util;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import foundation.identity.did.DIDDocument;
 import foundation.identity.did.representations.Representations;
 import foundation.identity.did.representations.consumption.RepresentationConsumer;
-import foundation.identity.did.representations.consumption.RepresentationConsumerDIDCBOR;
-import foundation.identity.did.representations.consumption.RepresentationConsumerDIDJSON;
-import foundation.identity.did.representations.consumption.RepresentationConsumerDIDJSONLD;
-import org.apache.http.entity.ContentType;
+import foundation.identity.did.representations.production.RepresentationProducerDID;
+import foundation.identity.did.representations.production.RepresentationProducerDIDCBOR;
+import org.apache.hc.core5.http.ContentType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import uniresolver.DereferencingException;
+import uniresolver.ResolutionException;
 import uniresolver.result.DereferenceResult;
 import uniresolver.result.ResolveResult;
+import uniresolver.result.Result;
 
 import java.io.IOException;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 public class HttpBindingClientUtil {
 
@@ -27,7 +33,7 @@ public class HttpBindingClientUtil {
 
     private static final Logger log = LoggerFactory.getLogger(HttpBindingClientUtil.class);
 
-    private static final ObjectMapper objectMapper = new ObjectMapper();
+    private static final JsonMapper jsonMapper = JsonMapper.builder().build();
 
     /*
      * HTTP body
@@ -41,7 +47,7 @@ public class HttpBindingClientUtil {
         // prepare result
 
         ResolveResult resolveResult = ResolveResult.build();
-        Map<String, Object> json = objectMapper.readValue(httpBody, LinkedHashMap.class);
+        Map<String, Object> json = jsonMapper.readValue(httpBody, LinkedHashMap.class);
 
         if (json.get("didResolutionMetadata") instanceof Map) resolveResult.getDidResolutionMetadata().putAll((Map<String, Object>) json.get("didResolutionMetadata"));
         if (json.get("didDocumentMetadata") instanceof Map) resolveResult.getDidDocumentMetadata().putAll((Map<String, Object>) json.get("didDocumentMetadata"));
@@ -52,7 +58,7 @@ public class HttpBindingClientUtil {
         Object didDocumentObject = json.get("didDocument");
         if (didDocumentObject == null) didDocumentObject = json.get("didDocumentStream");
         if (didDocumentObject instanceof Map) {
-            didDocumentBytes = objectMapper.writeValueAsBytes(didDocumentObject);
+            didDocumentBytes = jsonMapper.writeValueAsBytes(didDocumentObject);
         } else if (didDocumentObject instanceof String) {
             if (((String) didDocumentObject).isEmpty()) {
                 didDocumentBytes = new byte[0];
@@ -67,12 +73,12 @@ public class HttpBindingClientUtil {
 
         // contentType
 
-        String contentType = resolveResult.getContentType();
-        if (contentType == null) {
-            contentType = Representations.DEFAULT_MEDIA_TYPE;
-            if (log.isDebugEnabled()) log.debug("Could not determine contentType metadata property. Assuming default DID document representation media type " + Representations.DEFAULT_MEDIA_TYPE);
-            resolveResult.setContentType(contentType);
-        }
+        String contentType = resolveResultContentTypeFromHttpBodyResolveResult(resolveResult);
+        resolveResult.setContentType(contentType);
+
+        // error
+
+        resultError(resolveResult, ResolutionException::determineErrorType, ResolutionException::determineErrorTitle);
 
         // finish result
 
@@ -92,7 +98,7 @@ public class HttpBindingClientUtil {
         // prepare result
 
         DereferenceResult dereferenceResult = DereferenceResult.build();
-        Map<String, Object> json = objectMapper.readValue(httpBody, LinkedHashMap.class);
+        Map<String, Object> json = jsonMapper.readValue(httpBody, LinkedHashMap.class);
 
         if (json.get("dereferencingMetadata") instanceof Map) dereferenceResult.getDereferencingMetadata().putAll((Map<String, Object>) json.get("dereferencingMetadata"));
         if (json.get("contentMetadata") instanceof Map) dereferenceResult.getContentMetadata().putAll((Map<String, Object>) json.get("contentMetadata"));
@@ -103,7 +109,7 @@ public class HttpBindingClientUtil {
         Object contentObject = json.get("content");
         if (contentObject == null) contentObject = json.get("contentStream");
         if (contentObject instanceof Map) {
-            content = objectMapper.writeValueAsBytes(contentObject);
+            content = jsonMapper.writeValueAsBytes(contentObject);
         } else if (contentObject instanceof String) {
             if (((String) contentObject).isEmpty()) {
                 content = new byte[0];
@@ -118,12 +124,12 @@ public class HttpBindingClientUtil {
 
         // contentType
 
-        String contentType = dereferenceResult.getContentType();
-        if (contentType == null) {
-            contentType = Representations.DEFAULT_MEDIA_TYPE;
-            if (log.isDebugEnabled()) log.debug("Could not determine contentType metadata property. Assuming default DID document representation media type " + Representations.DEFAULT_MEDIA_TYPE);
-            dereferenceResult.setContentType(contentType);
-        }
+        String contentType = dereferenceResultContentTypeFromHttpBodyDereferenceResult(dereferenceResult);
+        dereferenceResult.setContentType(contentType);
+
+        // error
+
+        resultError(dereferenceResult, DereferencingException::determineErrorType, DereferencingException::determineErrorTitle);
 
         // finish result
 
@@ -134,7 +140,7 @@ public class HttpBindingClientUtil {
         return dereferenceResult;
     }
 
-    public static ResolveResult fromHttpBodyDidDocument(byte[] httpBodyBytes, ContentType httpContentType) throws IOException {
+    public static ResolveResult fromHttpBodyDidDocument(ContentType httpContentType, byte[] httpBodyBytes) throws IOException {
 
         if (log.isDebugEnabled()) log.debug("Deserializing DID document from HTTP body.");
 
@@ -142,25 +148,14 @@ public class HttpBindingClientUtil {
 
         ResolveResult resolveResult = ResolveResult.build();
 
+        // contentType
+
+        String contentType = resolveResultContentTypeFromHttpBodyDidDocument(httpContentType, httpBodyBytes);
+        resolveResult.setContentType(contentType);
+
         // didDocument
 
         byte[] didDocumentBytes = httpBodyBytes;
-
-        // contentType
-
-        String contentType = null;
-        if (httpContentType != null) {
-            contentType = resolveResultContentTypeForHttpContentTypeAndContent(httpContentType.getMimeType(), didDocumentBytes);
-            if (log.isDebugEnabled()) log.debug("No contentType metadata property. Based on HTTP Content-Type " + httpContentType + " and content, determined contentType: " + contentType);
-        }
-        if (contentType == null) {
-            contentType = RESOLVE_RESULT_DEFAULT_CONTENT_TYPE;
-            if (log.isDebugEnabled()) log.debug("Could not determine contentType metadata property. Assuming default " + RESOLVE_RESULT_DEFAULT_CONTENT_TYPE);
-        }
-        resolveResult.setContentType(contentType);
-
-        // finish result
-
         DIDDocument didDocument = RepresentationConsumer.consume(didDocumentBytes, contentType);
         resolveResult.setDidDocument(didDocument);
 
@@ -169,7 +164,7 @@ public class HttpBindingClientUtil {
         return resolveResult;
     }
 
-    public static DereferenceResult fromHttpBodyContent(byte[] httpBodyBytes, ContentType httpContentType) throws IOException {
+    public static DereferenceResult fromHttpBodyContent(ContentType httpContentType, byte[] httpBodyBytes) throws IOException {
 
         if (log.isDebugEnabled()) log.debug("Deserializing content from HTTP body.");
 
@@ -177,25 +172,14 @@ public class HttpBindingClientUtil {
 
         DereferenceResult dereferenceResult = DereferenceResult.build();
 
+        // contentType
+
+        String contentType = dereferenceResultContentTypeFromHttpBodyContent(httpContentType, httpBodyBytes);
+        dereferenceResult.setContentType(contentType);
+
         // content
 
         byte[] contentBytes = httpBodyBytes;
-
-        // contentType
-
-        String contentType = null;
-        if (httpContentType != null) {
-            contentType = dereferenceResultContentTypeForHttpContentTypeAndContent(httpContentType.getMimeType(), contentBytes);
-            if (log.isDebugEnabled()) log.debug("No contentType metadata property. Based on HTTP Content-Type " + httpContentType + " and content, determined contentType: " + contentType);
-        }
-        if (contentType == null) {
-            contentType = DEREFERENCE_RESULT_DEFAULT_CONTENT_TYPE;
-            if (log.isDebugEnabled()) log.debug("Could not determine contentType metadata property. Assuming default " + DEREFERENCE_RESULT_DEFAULT_CONTENT_TYPE);
-        }
-        dereferenceResult.setContentType(contentType);
-
-        // finish result
-
         dereferenceResult.setContent(contentBytes);
 
         // done
@@ -204,55 +188,179 @@ public class HttpBindingClientUtil {
     }
 
     /*
-     * Media Type methods
+     * Options
      */
 
-    public static String resolveResultContentTypeForHttpContentTypeAndContent(String mediaTypeString, byte[] content) {
-        if (mediaTypeString == null) throw new NullPointerException();
-        ContentType mediaType = ContentType.parse(mediaTypeString);
-        String contentType = null;
-        if (Representations.isConsumableMediaType(mediaType.getMimeType())) contentType = mediaType.getMimeType();
-        else if ("application/ld+json".equals(mediaType.getMimeType())) contentType = RepresentationConsumerDIDJSONLD.MEDIA_TYPE;
-        else if ("application/json".equals(mediaType.getMimeType())) contentType = isJsonLdHttpContent(content) ? RepresentationConsumerDIDJSONLD.MEDIA_TYPE : RepresentationConsumerDIDJSON.MEDIA_TYPE;
-        else if ("application/cbor".equals(mediaType.getMimeType())) contentType = RepresentationConsumerDIDCBOR.MEDIA_TYPE;
-        return contentType;
+    public static Map<String, Object> optionsForHttp(Map<String, Object> options) {
+
+        Map<String, Object> optionsForHttp = options
+                .entrySet()
+                .stream()
+                .filter(x -> ! "accept".equals(x.getKey()))
+                .filter(x -> ! x.getKey().startsWith("_"))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+
+        if (log.isDebugEnabled()) log.debug("optionsForHttp: " + optionsForHttp);
+        return optionsForHttp;
     }
 
-    public static String dereferenceResultContentTypeForHttpContentTypeAndContent(String mediaTypeString, byte[] content) {
-        if (mediaTypeString == null) throw new NullPointerException();
-        ContentType mediaType = ContentType.parse(mediaTypeString);
-        String contentType = mediaType.getMimeType();
-        return contentType;
+    public static String httpQueryStringForOptions(Map<String, Object> options) {
+
+        boolean containsOnlyStrings = options.values().stream().allMatch(value -> value instanceof String);
+
+        String httpQueryString;
+        if (containsOnlyStrings) {
+            StringBuilder queryString = new StringBuilder();
+            for (Map.Entry<String, Object> option : options.entrySet()) {
+                queryString.append(URLEncoder.encode(option.getKey(), StandardCharsets.UTF_8)).append("=").append(URLEncoder.encode((String) option.getValue(), StandardCharsets.UTF_8)).append("&");
+            }
+            if (queryString.lastIndexOf("&") == queryString.length() - 1) queryString.deleteCharAt(queryString.length() - 1);
+            httpQueryString = queryString.toString();
+        } else {
+            try {
+                httpQueryString = URLEncoder.encode(jsonMapper.writeValueAsString(options), StandardCharsets.UTF_8);
+            } catch (JsonProcessingException ex) {
+                throw new IllegalArgumentException("Cannot serialize options " + options + ": " + ex.getMessage(), ex);
+            }
+        }
+
+        if (log.isDebugEnabled()) log.debug("httpQueryStringForOptions: " + httpQueryString);
+        return httpQueryString;
+    }
+
+    /*
+     * Content type
+     */
+
+    public static boolean isResolveResultContentType(ContentType contentType) {
+        boolean isResolveResultContentType = false;
+        if (Objects.equals(ResolveResult.CONTENT_TYPE.getMimeType(), contentType.getMimeType()) &&
+                Objects.equals(ResolveResult.CONTENT_TYPE.getParameter("profile"), contentType.getParameter("profile"))) isResolveResultContentType = true;
+        if (Objects.equals(ResolveResult.LEGACY_CONTENT_TYPE.getMimeType(), contentType.getMimeType()) &&
+                Objects.equals(ResolveResult.LEGACY_CONTENT_TYPE.getParameter("profile"), contentType.getParameter("profile"))) isResolveResultContentType = true;
+        if (log.isDebugEnabled()) log.debug("isResolveResultContentType({}): {}", contentType, isResolveResultContentType);
+        return isResolveResultContentType;
+    }
+
+    public static boolean isDereferenceResultContentType(ContentType contentType) {
+        boolean isDereferenceResultContentType = false;
+        if (Objects.equals(DereferenceResult.CONTENT_TYPE.getMimeType(), contentType.getMimeType()) &&
+                Objects.equals(DereferenceResult.CONTENT_TYPE.getParameter("profile"), contentType.getParameter("profile"))) isDereferenceResultContentType = true;
+        if (Objects.equals(DereferenceResult.LEGACY_CONTENT_TYPE.getMimeType(), contentType.getMimeType()) &&
+                Objects.equals(DereferenceResult.LEGACY_CONTENT_TYPE.getParameter("profile"), contentType.getParameter("profile"))) isDereferenceResultContentType = true;
+        if (log.isDebugEnabled()) log.debug("isDereferenceResultContentType({}): {}", contentType, isDereferenceResultContentType);
+        return isDereferenceResultContentType;
+    }
+
+    public static boolean isResolveResultHttpContent(String httpContentString) {
+        boolean isResolveResultHttpContent;
+        try {
+            Map<String, Object> json = jsonMapper.readValue(httpContentString, Map.class);
+            isResolveResultHttpContent = json.containsKey("didResolutionMetadata") || json.containsKey("didDocumentMetadata") || json.containsKey("didDocument") || json.containsKey("didDocumentStream");
+        } catch (JsonProcessingException ex) {
+            isResolveResultHttpContent = false;
+        }
+        if (log.isDebugEnabled()) log.debug("isResolveResultHttpContent: {}", isResolveResultHttpContent);
+        return isResolveResultHttpContent;
+    }
+
+    public static boolean isDereferenceResultHttpContent(String httpContentString) {
+        boolean isDereferenceResultHttpContent;
+        try {
+            Map<String, Object> json = jsonMapper.readValue(httpContentString, Map.class);
+            isDereferenceResultHttpContent = json.containsKey("dereferencingMetadata") || json.containsKey("contentMetadata") || json.containsKey("content") || json.containsKey("contentStream");
+        } catch (JsonProcessingException ex) {
+            isDereferenceResultHttpContent = false;
+        }
+        if (log.isDebugEnabled()) log.debug("isDereferenceResultHttpContent: {}", isDereferenceResultHttpContent);
+        return isDereferenceResultHttpContent;
     }
 
     /*
      * Helper methods
      */
 
-    public static boolean isResolveResultHttpContent(String httpContentString) {
-        try {
-            Map<String, Object> json = objectMapper.readValue(httpContentString, Map.class);
-            return json.containsKey("didDocument") || json.containsKey("didDocumentStream");
-        } catch (JsonProcessingException ex) {
-            return false;
+    private static String resolveResultContentTypeFromHttpBodyResolveResult(ResolveResult resolveResult) {
+        String contentType = resolveResult.getContentType();
+        String determinedContentType;
+        if (contentType == null) {
+            determinedContentType = Representations.DEFAULT_MEDIA_TYPE;
+        } else if (ResolveResult.MEDIA_TYPE.equals(contentType)) {
+            determinedContentType = Representations.DEFAULT_MEDIA_TYPE;
+        } else {
+            determinedContentType = switch (contentType) {
+                case "application/did+ld+json",
+                     "application/did+json",
+                     "application/ld+json",
+                     "application/json" ->
+                        RepresentationProducerDID.MEDIA_TYPE;
+                case "application/cbor" ->
+                        RepresentationProducerDIDCBOR.MEDIA_TYPE;
+                default -> contentType;
+            };
         }
+        if (log.isDebugEnabled()) log.debug("Based on content type " + contentType + " and content, determined resolve result 'contentType': " + determinedContentType);
+        return determinedContentType;
     }
 
-    public static boolean isDereferenceResultHttpContent(String httpContentString) {
-        try {
-            Map<String, Object> json = objectMapper.readValue(httpContentString, Map.class);
-            return json.containsKey("content") || json.containsKey("contentStream");
-        } catch (JsonProcessingException ex) {
-            return false;
+    private static String dereferenceResultContentTypeFromHttpBodyDereferenceResult(DereferenceResult dereferenceResult) {
+        String contentType = dereferenceResult.getContentType();
+        String determinedContentType;
+        if (contentType == null) {
+            determinedContentType = Representations.DEFAULT_MEDIA_TYPE;
+        } else if (DereferenceResult.MEDIA_TYPE.equals(contentType)) {
+            determinedContentType = Representations.DEFAULT_MEDIA_TYPE;
+        } else {
+            determinedContentType = contentType;
         }
+        if (log.isDebugEnabled()) log.debug("Based on content type " + contentType + " and content, determined dereference result 'contentType': " + determinedContentType);
+        return determinedContentType;
     }
 
-    public static boolean isJsonLdHttpContent(byte[] httpContentBytes) {
-        try {
-            Map<String, Object> json = objectMapper.readValue(httpContentBytes, Map.class);
-            return json.containsKey("@context");
-        } catch (IOException ex) {
-            return false;
+    private static String resolveResultContentTypeFromHttpBodyDidDocument(ContentType httpContentType, byte[] httpBodyBytes) {
+        String contentType = httpContentType.getMimeType();
+        String determinedContentType;
+        if (contentType == null) {
+            determinedContentType = Representations.DEFAULT_MEDIA_TYPE;
+        } else {
+            determinedContentType = switch (contentType) {
+                case "application/did+ld+json",
+                     "application/did+json",
+                     "application/ld+json",
+                     "application/json" ->
+                        RepresentationProducerDID.MEDIA_TYPE;
+                case "application/cbor" ->
+                        RepresentationProducerDIDCBOR.MEDIA_TYPE;
+                default -> contentType;
+            };
+        }
+        if (log.isDebugEnabled()) log.debug("Based on HTTP Content-Type " + httpContentType + " and content, determined resolve result 'contentType': " + determinedContentType);
+        return determinedContentType;
+    }
+
+    private static String dereferenceResultContentTypeFromHttpBodyContent(ContentType httpContentType, byte[] httpBodyBytes) {
+        String determinedContentType = null;
+        if (httpContentType != null) {
+            determinedContentType = httpContentType.getMimeType();
+        }
+        if (determinedContentType == null) determinedContentType = DEREFERENCE_RESULT_DEFAULT_CONTENT_TYPE;
+        if (log.isDebugEnabled()) log.debug("Based on HTTP Content-Type " + httpContentType + " and content, determined dereference result 'contentType': " + determinedContentType);
+        return determinedContentType;
+    }
+
+    private static void resultError(Result result, Function<String, String> determineErrorType, Function<String, String> determineErrorTitle) {
+        Object error = result.getFunctionMetadata().get("error");
+        if (error instanceof String errorString) {
+            String errorMessage = (String) result.getFunctionMetadata().get("errorMessage");
+            if (errorMessage == null) errorMessage = (String) result.getFunctionMetadata().get("message");
+            String errorType = determineErrorType.apply(errorString);
+            String errorTitle = determineErrorTitle.apply(errorType);
+            String errorDetail = errorMessage;
+            result.getFunctionMetadata().remove("error");
+            result.getFunctionMetadata().remove("errorMessage");
+            result.setError(errorType, errorTitle);
+            if (errorDetail != null) result.setErrorDetail(errorDetail);
+            if (log.isDebugEnabled()) log.debug("Based on error '" + error + "' and '" + errorMessage + "', determined error object: " + result.getFunctionMetadata().get("error"));
         }
     }
 }

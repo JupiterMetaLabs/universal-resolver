@@ -1,17 +1,22 @@
 package uniresolver.driver.http;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import foundation.identity.did.DID;
 import foundation.identity.did.DIDURL;
-import org.apache.http.HttpEntity;
-import org.apache.http.client.HttpClient;
-import org.apache.http.client.config.RequestConfig;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.entity.ContentType;
-import org.apache.http.impl.client.HttpClientBuilder;
-import org.apache.http.protocol.HTTP;
-import org.apache.http.util.EntityUtils;
+import org.apache.hc.client5.http.classic.HttpClient;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequest;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.ParseException;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
+import org.apache.hc.core5.http.io.entity.StringEntity;
+import org.apache.hc.core5.util.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import uniresolver.DereferencingException;
@@ -29,35 +34,37 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 public class HttpDriver implements Driver {
 
 	private static final Logger log = LoggerFactory.getLogger(HttpDriver.class);
 
-	private static final ObjectMapper objectMapper = new ObjectMapper();
+	private static final JsonMapper jsonMapper = JsonMapper.builder().build();
+
+	public static final Map<String, String> DEFAULT_HTTP_HEADERS = Collections.emptyMap();
 
 	private static final int HTTP_CLIENT_TIMEOUT = 60;
 
-	private HttpClient httpClient;
+	private HttpClient httpClient = buildDefaultHttpClient();
 	private Pattern pattern = null;
 	private URI resolveUri = null;
 	private URI propertiesUri = null;
+	private Map<String, String> httpHeaders = DEFAULT_HTTP_HEADERS;
 	private boolean supportsOptions = false;
+	private boolean supportsPost = false;
 	private boolean supportsDereference = false;
 	private String acceptHeaderValue = null;
+	private String acceptHeaderValueDereference = null;
 	private List<String> testIdentifiers = Collections.emptyList();
 	private Map<String, Object> traits = Collections.emptyMap();
 
 	public HttpDriver() {
-		this.httpClient = buildDefaultHttpClient();
 	}
 
 	private static HttpClient buildDefaultHttpClient() {
 		RequestConfig requestConfig = RequestConfig.custom()
-				.setConnectTimeout(HTTP_CLIENT_TIMEOUT * 1000)
-				.setConnectionRequestTimeout(HTTP_CLIENT_TIMEOUT * 1000)
-				.setSocketTimeout(HTTP_CLIENT_TIMEOUT * 1000)
+				.setConnectTimeout(Timeout.ofSeconds(HTTP_CLIENT_TIMEOUT))
+				.setConnectionRequestTimeout(Timeout.ofSeconds(HTTP_CLIENT_TIMEOUT))
 				.build();
 		return HttpClientBuilder.create().setDefaultRequestConfig(requestConfig).build();
 	}
@@ -95,6 +102,7 @@ public class HttpDriver implements Driver {
 		// set HTTP URI
 
 		StringBuilder uriString = new StringBuilder(this.getResolveUri().toString());
+		Map<String, Object> optionsForHttp = HttpBindingClientUtil.optionsForHttp(resolutionOptions);
 
 		if (uriString.toString().contains("$1")) {
 
@@ -105,13 +113,10 @@ public class HttpDriver implements Driver {
 		} else {
 
 			if (! uriString.toString().endsWith("/")) uriString.append("/");
-			if (this.getSupportsOptions() && ! optionsForHttpUriQuery(resolutionOptions).isEmpty()) {
+			if (this.getSupportsOptions() && ! this.getSupportsPost() && ! optionsForHttp.isEmpty()) {
 				uriString.append(URLEncoder.encode(matchedString.toString(), StandardCharsets.UTF_8));
 				uriString.append("?");
-				for (Map.Entry<String, Object> entry : optionsForHttpUriQuery(resolutionOptions).entrySet()) {
-					uriString.append(entry.getKey()).append("=").append(entry.getValue()).append("&");
-				}
-				if (uriString.lastIndexOf("&") == uriString.length() - 1) uriString.deleteCharAt(uriString.length() - 1);
+				uriString.append(HttpBindingClientUtil.httpQueryStringForOptions(optionsForHttp));
 			} else {
 				uriString.append(matchedString);
 			}
@@ -123,15 +128,29 @@ public class HttpDriver implements Driver {
 		if (this.getAcceptHeaderValue() != null) accept = this.getAcceptHeaderValue();
 		if (accept == null) throw new ResolutionException("No 'accept' provided in 'resolutionOptions' for resolve(), or in driver configuration.");
 
-		List<String> acceptMediaTypes = Arrays.asList(ResolveResult.MEDIA_TYPE, accept);
+		List<String> acceptMediaTypes = accept.isBlank() ? Collections.singletonList(ResolveResult.MEDIA_TYPE) : Arrays.asList(ResolveResult.MEDIA_TYPE, accept);
 		String acceptMediaTypesString = String.join(",", acceptMediaTypes);
 
 		if (log.isDebugEnabled()) log.debug("Setting Accept: header to " + acceptMediaTypesString);
 
 		// prepare HTTP request
 
-		HttpGet httpGet = new HttpGet(URI.create(uriString.toString()));
-		httpGet.addHeader("Accept", acceptMediaTypesString);
+		HttpUriRequest httpUriRequest;
+
+		if (this.getSupportsOptions() && this.getSupportsPost() && ! optionsForHttp.isEmpty()) {
+			httpUriRequest = new HttpPost(uriString.toString());
+			if (! optionsForHttp.isEmpty()) {
+                try {
+                    httpUriRequest.setEntity(new StringEntity(jsonMapper.writeValueAsString(optionsForHttp), ContentType.APPLICATION_JSON));
+                } catch (JsonProcessingException ex) {
+					throw new ResolutionException("Driver cannot serialize options " + optionsForHttp + " for " + uriString + ": " + ex.getMessage(), ex);
+                }
+            }
+		} else {
+			httpUriRequest = new HttpGet(URI.create(uriString.toString()));
+		}
+		httpUriRequest.addHeader("Accept", acceptMediaTypesString);
+		if (this.getHttpHeaders() != null) this.getHttpHeaders().forEach(httpUriRequest::addHeader);
 
 		// execute HTTP request and read response
 
@@ -139,17 +158,17 @@ public class HttpDriver implements Driver {
 
 		if (log.isDebugEnabled()) log.debug("Driver request for DID " + did + " to " + uriString + " with Accept: header " + acceptMediaTypesString);
 
-		try (CloseableHttpResponse httpResponse = (CloseableHttpResponse) this.getHttpClient().execute(httpGet)) {
+		try (CloseableHttpResponse httpResponse = (CloseableHttpResponse) this.getHttpClient().execute(httpUriRequest)) {
 
 			// execute HTTP request
 
 			HttpEntity httpEntity = httpResponse.getEntity();
-			int httpStatusCode = httpResponse.getStatusLine().getStatusCode();
-			String httpStatusMessage = httpResponse.getStatusLine().getReasonPhrase();
-			ContentType httpContentType = ContentType.get(httpResponse.getEntity());
-			Charset httpCharset = (httpContentType != null && httpContentType.getCharset() != null) ? httpContentType.getCharset() : HTTP.DEF_CONTENT_CHARSET;
+			int httpCode = httpResponse.getCode();
+			String httpReasonPhrase = httpResponse.getReasonPhrase();
+			ContentType httpContentType = ContentType.parse(httpResponse.getEntity().getContentType());
+			Charset httpCharset = (httpContentType != null && httpContentType.getCharset() != null) ? httpContentType.getCharset() : StandardCharsets.ISO_8859_1;
 
-			if (log.isDebugEnabled()) log.debug("Driver response HTTP status from " + uriString + ": " + httpStatusCode + " " + httpStatusMessage);
+			if (log.isDebugEnabled()) log.debug("Driver response HTTP status from " + uriString + ": " + httpCode + " " + httpReasonPhrase);
 			if (log.isDebugEnabled()) log.debug("Driver response HTTP content type from " + uriString + ": " + httpContentType + " / " + httpCharset);
 
 			// read result
@@ -160,29 +179,29 @@ public class HttpDriver implements Driver {
 
 			if (log.isDebugEnabled()) log.debug("Driver response HTTP body from " + uriString + ": " + httpBodyString);
 
-			if (httpContentType != null && (ResolveResult.isMediaType(httpContentType) || HttpBindingClientUtil.isResolveResultHttpContent(httpBodyString))) {
+			if (httpContentType != null && (HttpBindingClientUtil.isResolveResultContentType(httpContentType) || HttpBindingClientUtil.isResolveResultHttpContent(httpBodyString))) {
 				resolveResult = HttpBindingClientUtil.fromHttpBodyResolveResult(httpBodyString);
 			}
 
-			if (httpStatusCode == 404 && resolveResult == null) {
-				throw new ResolutionException(ResolutionException.ERROR_NOTFOUND, httpStatusCode + " " + httpStatusMessage + " (" + httpBodyString + ")");
+			if (httpCode == 404 && resolveResult == null) {
+				throw new ResolutionException(ResolutionException.ERROR_NOT_FOUND, httpCode + " " + httpReasonPhrase + " (" + httpBodyString + ")");
 			}
 
-			if (httpStatusCode == 406 && resolveResult == null) {
-				throw new ResolutionException(ResolutionException.ERROR_REPRESENTATIONNOTSUPPORTED, httpStatusCode + " " + httpStatusMessage + " (" + httpBodyString + ")");
+			if (httpCode == 406 && resolveResult == null) {
+				throw new ResolutionException(ResolutionException.ERROR_REPRESENTATION_NOT_SUPPORTED, httpCode + " " + httpReasonPhrase + " (" + httpBodyString + ")");
 			}
 
-			if (httpStatusCode != 200 && resolveResult == null) {
-				throw new ResolutionException(ResolutionException.ERROR_INTERNALERROR, "Driver cannot retrieve result for " + did + ": " + httpStatusCode + " " + httpStatusMessage + " (" + httpBodyString + ")");
+			if (httpCode != 200 && resolveResult == null) {
+				throw new ResolutionException(ResolutionException.ERROR_INTERNAL_ERROR, "Driver cannot retrieve RESOLVE result for " + did + ": " + httpCode + " " + httpReasonPhrase + " (" + httpBodyString + ")");
 			}
 
 			if (resolveResult != null && resolveResult.isErrorResult()) {
-				if (log.isWarnEnabled()) log.warn("Driver received RESOLVE result: " + resolveResult.getError() + " -> " + resolveResult.getErrorMessage());
+				if (log.isWarnEnabled()) log.warn("Driver received RESOLVE result: " + resolveResult.getErrorType() + " (" + resolveResult.getErrorTitle() + ")" + " -> " + resolveResult.getErrorDetail());
 				throw ResolutionException.fromResolveResult(resolveResult);
 			}
 
 			if (resolveResult == null) {
-				resolveResult = HttpBindingClientUtil.fromHttpBodyDidDocument(httpBodyBytes, httpContentType);
+				resolveResult = HttpBindingClientUtil.fromHttpBodyDidDocument(httpContentType, httpBodyBytes);
 			}
 		} catch (ResolutionException ex) {
 
@@ -242,13 +261,11 @@ public class HttpDriver implements Driver {
 		} else {
 
 			if (! uriString.toString().endsWith("/")) uriString.append("/");
-			if (this.getSupportsOptions() && ! optionsForHttpUriQuery(dereferenceOptions).isEmpty()) {
+			Map<String, Object> optionsForHttp = HttpBindingClientUtil.optionsForHttp(dereferenceOptions);
+			if (this.getSupportsOptions() && ! optionsForHttp.isEmpty()) {
 				uriString.append(URLEncoder.encode(matchedString.toString(), StandardCharsets.UTF_8));
 				uriString.append("?");
-				for (Map.Entry<String, Object> entry : optionsForHttpUriQuery(dereferenceOptions).entrySet()) {
-					uriString.append(entry.getKey()).append("=").append(entry.getValue()).append("&");
-				}
-				if (uriString.lastIndexOf("&") == uriString.length() - 1) uriString.deleteCharAt(uriString.length() - 1);
+				uriString.append(HttpBindingClientUtil.httpQueryStringForOptions(optionsForHttp));
 			} else {
 				uriString.append(matchedString);
 			}
@@ -257,7 +274,8 @@ public class HttpDriver implements Driver {
 		// set Accept header
 
 		String accept = (String) dereferenceOptions.get("accept");
-		if (accept == null) throw new ResolutionException("No 'accept' provided in 'dereferenceOptions' for dereference().");
+		if (this.getAcceptHeaderValueDereference() != null) accept = this.getAcceptHeaderValueDereference();
+		if (accept == null) throw new ResolutionException("No 'accept' provided in 'dereferenceOptions' for dereference(), or in driver configuration.");
 
 		List<String> acceptMediaTypes = Arrays.asList(DereferenceResult.MEDIA_TYPE, accept);
 		String acceptMediaTypesString = String.join(",", acceptMediaTypes);
@@ -280,12 +298,12 @@ public class HttpDriver implements Driver {
 			// execute HTTP request
 
 			HttpEntity httpEntity = httpResponse.getEntity();
-			int httpStatusCode = httpResponse.getStatusLine().getStatusCode();
-			String httpStatusMessage = httpResponse.getStatusLine().getReasonPhrase();
-			ContentType httpContentType = ContentType.get(httpResponse.getEntity());
-			Charset httpCharset = (httpContentType != null && httpContentType.getCharset() != null) ? httpContentType.getCharset() : HTTP.DEF_CONTENT_CHARSET;
+			int httpCode = httpResponse.getCode();
+			String httpReasonPhrase = httpResponse.getReasonPhrase();
+			ContentType httpContentType = ContentType.parse(httpResponse.getEntity().getContentType());
+			Charset httpCharset = (httpContentType != null && httpContentType.getCharset() != null) ? httpContentType.getCharset() : StandardCharsets.ISO_8859_1;
 
-			if (log.isDebugEnabled()) log.debug("Driver response HTTP status from " + uriString + ": " + httpStatusCode + " " + httpStatusMessage);
+			if (log.isDebugEnabled()) log.debug("Driver response HTTP status from " + uriString + ": " + httpCode + " " + httpReasonPhrase);
 			if (log.isDebugEnabled()) log.debug("Driver response HTTP content type from " + uriString + ": " + httpContentType + " / " + httpCharset);
 
 			// read result
@@ -296,29 +314,29 @@ public class HttpDriver implements Driver {
 
 			if (log.isDebugEnabled()) log.debug("Driver response HTTP body from " + uriString + ": " + httpBodyString);
 
-			if (httpContentType != null && (DereferenceResult.isMediaType(httpContentType) || HttpBindingClientUtil.isDereferenceResultHttpContent(httpBodyString))) {
+			if (httpContentType != null && (HttpBindingClientUtil.isDereferenceResultContentType(httpContentType) || HttpBindingClientUtil.isDereferenceResultHttpContent(httpBodyString))) {
 				dereferenceResult = HttpBindingClientUtil.fromHttpBodyDereferenceResult(httpBodyString);
 			}
 
-			if (httpStatusCode == 404 && dereferenceResult == null) {
-				throw new DereferencingException(DereferencingException.ERROR_NOTFOUND, httpStatusCode + " " + httpStatusMessage + " (" + httpBodyString + ")");
+			if (httpCode == 404 && dereferenceResult == null) {
+				throw new DereferencingException(DereferencingException.ERROR_NOT_FOUND, httpCode + " " + httpReasonPhrase + " (" + httpBodyString + ")");
 			}
 
-			if (httpStatusCode == 406 && dereferenceResult == null) {
-				throw new DereferencingException(DereferencingException.ERROR_CONTENTTYPENOTSUPPORTED, httpStatusCode + " " + httpStatusMessage + " (" + httpBodyString + ")");
+			if (httpCode == 406 && dereferenceResult == null) {
+				throw new DereferencingException(DereferencingException.ERROR_REPRESENTATION_NOT_SUPPORTED, httpCode + " " + httpReasonPhrase + " (" + httpBodyString + ")");
 			}
 
-			if (httpStatusCode != 200 && dereferenceResult == null) {
-				throw new DereferencingException(DereferencingException.ERROR_INTERNALERROR, "Driver cannot retrieve result for " + didUrl + ": " + httpStatusCode + " " + httpStatusMessage + " (" + httpBodyString + ")");
+			if (httpCode != 200 && dereferenceResult == null) {
+				throw new DereferencingException(DereferencingException.ERROR_INTERNAL_ERROR, "Driver cannot retrieve DEREFERENCE result for " + didUrl + ": " + httpCode + " " + httpReasonPhrase + " (" + httpBodyString + ")");
 			}
 
 			if (dereferenceResult != null && dereferenceResult.isErrorResult()) {
-				if (log.isWarnEnabled()) log.warn(dereferenceResult.getError() + " -> " + dereferenceResult.getErrorMessage());
+				if (log.isWarnEnabled()) log.warn("Driver received DEREFERENCE result: " + dereferenceResult.getErrorType() + " (" + dereferenceResult.getErrorTitle() + ")" + " -> " + dereferenceResult.getErrorDetail());
 				throw DereferencingException.fromDereferenceResult(dereferenceResult);
 			}
 
 			if (dereferenceResult == null) {
-				dereferenceResult = HttpBindingClientUtil.fromHttpBodyContent(httpBodyBytes, httpContentType);
+				dereferenceResult = HttpBindingClientUtil.fromHttpBodyContent(httpContentType, httpBodyBytes);
 			}
 		} catch (DereferencingException ex) {
 
@@ -389,12 +407,12 @@ public class HttpDriver implements Driver {
 
 		try (CloseableHttpResponse httpResponse = (CloseableHttpResponse) this.getHttpClient().execute(httpGet)) {
 
-			int statusCode = httpResponse.getStatusLine().getStatusCode();
-			String statusMessage = httpResponse.getStatusLine().getReasonPhrase();
+			int httpCode = httpResponse.getCode();
+			String httpReasonPhrase = httpResponse.getReasonPhrase();
 
-			if (log.isDebugEnabled()) log.debug("Response status from " + uriString + ": " + statusCode + " " + statusMessage);
+			if (log.isDebugEnabled()) log.debug("Response status from " + uriString + ": " + httpCode + " " + httpReasonPhrase);
 
-			if (statusCode == 404) return null;
+			if (httpCode == 404) return null;
 
 			HttpEntity httpEntity = httpResponse.getEntity();
 			String httpBody = EntityUtils.toString(httpEntity);
@@ -402,14 +420,14 @@ public class HttpDriver implements Driver {
 
 			if (log.isDebugEnabled()) log.debug("Response body from " + uriString + ": " + httpBody);
 
-			if (httpResponse.getStatusLine().getStatusCode() > 200) {
+			if (httpCode > 200) {
 
 				if (log.isWarnEnabled()) log.warn("Cannot retrieve DRIVER PROPERTIES from " + uriString + ": " + httpBody);
 				throw new ResolutionException(httpBody);
 			}
 
-			properties = (Map<String, Object>) objectMapper.readValue(httpBody, LinkedHashMap.class);
-		} catch (IOException ex) {
+			properties = (Map<String, Object>) jsonMapper.readValue(httpBody, LinkedHashMap.class);
+		} catch (IOException | ParseException ex) {
 
 			throw new ResolutionException("Cannot retrieve DRIVER PROPERTIES from " + uriString + ": " + ex.getMessage(), ex);
 		}
@@ -434,15 +452,6 @@ public class HttpDriver implements Driver {
 	/*
 	 * Helper methods
 	 */
-
-	private static Map<String, Object> optionsForHttpUriQuery(Map<String, Object> options) {
-		return options
-				.entrySet()
-				.stream()
-				.filter(x -> ! "accept".equals(x.getKey()))
-				.filter(x -> ! x.getKey().startsWith("_"))
-				.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
-	}
 
 	/*
 	 * Getters and setters
@@ -492,12 +501,28 @@ public class HttpDriver implements Driver {
 		this.propertiesUri = URI.create(propertiesUri);
 	}
 
+	public Map<String, String> getHttpHeaders() {
+		return this.httpHeaders;
+	}
+
+	public void setHttpHeaders(Map<String, String> httpHeaders) {
+		this.httpHeaders = httpHeaders;
+	}
+
 	public boolean getSupportsOptions() {
 		return this.supportsOptions;
 	}
 
 	public void setSupportsOptions(boolean supportsOptions) {
 		this.supportsOptions = supportsOptions;
+	}
+
+	public boolean getSupportsPost() {
+		return supportsPost;
+	}
+
+	public void setSupportsPost(boolean supportsPost) {
+		this.supportsPost = supportsPost;
 	}
 
 	public boolean getSupportsDereference() {
@@ -514,6 +539,14 @@ public class HttpDriver implements Driver {
 
 	public void setAcceptHeaderValue(String acceptHeaderValue) {
 		this.acceptHeaderValue = acceptHeaderValue;
+	}
+
+	public String getAcceptHeaderValueDereference() {
+		return this.acceptHeaderValueDereference;
+	}
+
+	public void setAcceptHeaderValueDereference(String acceptHeaderValueDereference) {
+		this.acceptHeaderValueDereference = acceptHeaderValueDereference;
 	}
 
 	public List<String> getTestIdentifiers() {

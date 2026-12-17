@@ -1,6 +1,7 @@
 package uniresolver.web.servlet;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import foundation.identity.did.representations.Representations;
 import foundation.identity.did.representations.production.RepresentationProducer;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,12 +26,106 @@ import java.util.*;
 
 public class ResolveServlet extends WebUniResolver {
 
-	protected static final Logger log = LoggerFactory.getLogger(ResolveServlet.class);
+	private static final Logger log = LoggerFactory.getLogger(ResolveServlet.class);
 
-	private static final ObjectMapper objectMapper = new ObjectMapper();
+	private static final JsonMapper jsonMapper = JsonMapper.builder().build();
 
 	@Override
 	protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+
+		// read request
+
+		request.setCharacterEncoding("UTF-8");
+		response.setCharacterEncoding("UTF-8");
+
+		String contextPath = request.getContextPath();
+		String servletPath = request.getServletPath();
+		String requestPath = request.getRequestURI();
+
+		if (log.isDebugEnabled()) log.debug("Incoming request: " + requestPath);
+
+		String path = requestPath.substring(contextPath.length() + servletPath.length());
+		if (path.startsWith("/")) path = path.substring(1);
+
+		if (path.isEmpty()) {
+			ServletUtil.sendResponse(response, HttpServletResponse.SC_BAD_REQUEST, "No identifier found in request.");
+			return;
+		}
+
+		String queryString = request.getQueryString();
+
+		if (log.isDebugEnabled()) log.debug("Incoming path: " + path);
+		if (log.isDebugEnabled()) log.debug("Incoming query string: " + queryString);
+
+		// parse request
+
+		String identifier;
+		Map<String, Object> options;
+		boolean isResolve;
+
+		if (path.startsWith("did%3A")) {
+			identifier = URLDecoder.decode(path, StandardCharsets.UTF_8);
+			if (queryString != null && queryString.contains("=")) {
+				options = new LinkedHashMap<>();
+				for (Enumeration<String> e = request.getParameterNames(); e.hasMoreElements(); ) {
+					String parameterName = e.nextElement();
+					String parameterValue = request.getParameter(parameterName);
+					options.put(parameterName, parameterValue);
+				}
+			} else if (queryString != null) {
+				try {
+					options = jsonMapper.readValue(URLDecoder.decode(queryString, StandardCharsets.UTF_8), LinkedHashMap.class);
+				} catch (JsonProcessingException ex) {
+					ServletUtil.sendResponse(response, HttpServletResponse.SC_BAD_REQUEST, "Cannot parse query string: " + ex.getMessage());
+					return;
+				}
+			} else {
+				options = new LinkedHashMap<>();
+			}
+		} else {
+			identifier = path + (queryString != null ? "?" + queryString : "");
+			options = new LinkedHashMap<>();
+		}
+		isResolve = (! identifier.contains("/")) && (! identifier.contains("?")) && (! identifier.contains("#"));
+
+		if (log.isInfoEnabled()) log.info("Incoming identifier: " + identifier + " (isResolve=" + isResolve + "), incoming options: " + options);
+
+		// prepare options
+
+		String httpXConfigHeader = request.getHeader("X-Config");
+		if (log.isInfoEnabled()) log.info("Incoming X-Config: header string: " + httpXConfigHeader);
+		Map<String, Object> httpXConfigHeaderMap = httpXConfigHeader == null ? null : (Map<String, Object>) jsonMapper.readValue(httpXConfigHeader, Map.class);
+		if (httpXConfigHeaderMap != null) {
+			options.keySet().forEach(httpXConfigHeaderMap::remove);
+			options.putAll(httpXConfigHeaderMap);
+		}
+
+		String httpAcceptHeader = request.getHeader("Accept");
+		if (log.isInfoEnabled()) log.info("Incoming Accept: header string: " + httpAcceptHeader);
+
+		List<MediaType> httpAcceptMediaTypes = httpAcceptHeader == null ? null : MediaType.parseMediaTypes(httpAcceptHeader);
+		if (httpAcceptMediaTypes != null) MimeTypeUtils.sortBySpecificity(httpAcceptMediaTypes);
+		if (httpAcceptHeader != null) options.put("_http_accept", httpAcceptMediaTypes);
+
+		if (! options.containsKey("accept")) {
+			if (isResolve) {
+				if (httpAcceptMediaTypes == null) httpAcceptMediaTypes = Collections.singletonList(MediaType.parseMediaType(ResolveResult.MEDIA_TYPE));
+				options.put("accept", HttpBindingServerUtil.resolveAcceptForHttpAccepts(httpAcceptMediaTypes));
+			} else {
+				if (httpAcceptMediaTypes == null) httpAcceptMediaTypes = Collections.singletonList(MediaType.parseMediaType(DereferenceResult.MEDIA_TYPE));
+				options.put("accept", HttpBindingServerUtil.dereferenceAcceptForHttpAccepts(httpAcceptMediaTypes));
+			}
+		}
+
+		if (log.isDebugEnabled()) log.debug("Using options: " + options);
+
+		// execute
+
+		this.execute(response, identifier, options, httpAcceptMediaTypes, isResolve);
+	}
+
+	@Override
+	protected void doPost(HttpServletRequest request, HttpServletResponse response) throws IOException {
 
 		// read request
 
@@ -59,12 +154,17 @@ public class ResolveServlet extends WebUniResolver {
 
 		if (path.startsWith("did%3A")) {
 			identifier = URLDecoder.decode(path, StandardCharsets.UTF_8);
-			if (request.getParameterMap() != null) {
-				for (Enumeration<String> e = request.getParameterNames(); e.hasMoreElements(); ) {
-					String parameterName = e.nextElement();
-					String parameterValue = request.getParameter(parameterName);
-					options.put(parameterName, parameterValue);
+			if (request.getQueryString() != null) {
+				if (request.getQueryString().contains("=")) {
+					for (Enumeration<String> e = request.getParameterNames(); e.hasMoreElements(); ) {
+						String parameterName = e.nextElement();
+						String parameterValue = request.getParameter(parameterName);
+						options.put(parameterName, parameterValue);
+					}
+				} else {
+					options = jsonMapper.readValue(URLDecoder.decode(request.getQueryString(), StandardCharsets.UTF_8), LinkedHashMap.class);
 				}
+				if (log.isDebugEnabled()) log.debug("Options from query: " + options);
 			}
 		} else {
 			identifier = path;
@@ -72,14 +172,24 @@ public class ResolveServlet extends WebUniResolver {
 		}
 		isResolve = (! identifier.contains("/")) && (! identifier.contains("?")) && (! identifier.contains("#"));
 
+		Map<String, Object> bodyOptions = jsonMapper.readValue(request.getReader(), Map.class);
+		if (log.isDebugEnabled()) log.debug("Options from body: " + bodyOptions);
+		if (bodyOptions != null) {
+			options.keySet().forEach(bodyOptions::remove);
+			options.putAll(bodyOptions);
+		}
+
 		if (log.isInfoEnabled()) log.info("Incoming identifier: " + identifier + " (isResolve=" + isResolve + "), incoming options: " + options);
 
 		// prepare options
 
 		String httpXConfigHeader = request.getHeader("X-Config");
 		if (log.isInfoEnabled()) log.info("Incoming X-Config: header string: " + httpXConfigHeader);
-		Map<String, Object> httpXConfigHeaderMap = httpXConfigHeader == null ? null : (Map<String, Object>) objectMapper.readValue(httpXConfigHeader, Map.class);
-		if (httpXConfigHeaderMap != null) options.put("_http_x_config", httpXConfigHeaderMap);
+		Map<String, Object> httpXConfigHeaderMap = httpXConfigHeader == null ? null : (Map<String, Object>) jsonMapper.readValue(httpXConfigHeader, Map.class);
+		if (httpXConfigHeaderMap != null) {
+			options.keySet().forEach(httpXConfigHeaderMap::remove);
+			options.putAll(httpXConfigHeaderMap);
+		}
 
 		String httpAcceptHeader = request.getHeader("Accept");
 		if (log.isInfoEnabled()) log.info("Incoming Accept: header string: " + httpAcceptHeader);
@@ -100,6 +210,13 @@ public class ResolveServlet extends WebUniResolver {
 
 		if (log.isDebugEnabled()) log.debug("Using options: " + options);
 
+		// execute
+
+		this.execute(response, identifier, options, httpAcceptMediaTypes, isResolve);
+	}
+
+	private void execute(HttpServletResponse response, String identifier, Map<String, Object> options, List<MediaType> httpAcceptMediaTypes, boolean isResolve) throws IOException {
+
 		// execute the request
 
 		Result result;
@@ -107,7 +224,7 @@ public class ResolveServlet extends WebUniResolver {
 		if (isResolve) {
 			try {
 				result = this.resolve(identifier, options);
-				if (result == null) throw new ResolutionException(DereferencingException.ERROR_NOTFOUND, "No resolve result for " + identifier);
+				if (result == null) throw new ResolutionException(DereferencingException.ERROR_NOT_FOUND, "No resolve result for " + identifier);
 			} catch (Exception ex) {
 				if (log.isWarnEnabled()) log.warn("Resolve problem for " + identifier + ": " + ex.getMessage(), ex);
 				if (! (ex instanceof ResolutionException)) ex = new ResolutionException("Resolve problem for " + identifier + ": " + ex.getMessage(), ex);
@@ -116,10 +233,10 @@ public class ResolveServlet extends WebUniResolver {
 		} else {
 			try {
 				result = this.dereference(identifier, options);
-				if (result == null) throw new DereferencingException(DereferencingException.ERROR_NOTFOUND, "No dereference result for " + identifier);
+				if (result == null) throw new DereferencingException(DereferencingException.ERROR_NOT_FOUND, "No dereference result for " + identifier);
 			} catch (Exception ex) {
 				if (log.isWarnEnabled()) log.warn("Dereference problem for " + identifier + ": " + ex.getMessage(), ex);
-				if (ex instanceof ResolutionException) ex = new DereferencingException(((ResolutionException) ex).getError(), "Error " + ((ResolutionException) ex).getError() + " from resolver: " + ex.getMessage(), ((ResolutionException) ex).getDidResolutionMetadata(), ex);
+				if (ex instanceof ResolutionException rex) ex = new DereferencingException(rex.getErrorType(), rex.getErrorTitle(), "Error " + rex.getErrorType() + " from resolver: " + rex.getMessage(), rex.getErrorMetadata(), rex.getDidResolutionMetadata() == null ? null : Map.of("didResolutionMetadata", rex.getDidResolutionMetadata()), ex);
 				if (! (ex instanceof DereferencingException)) ex = new DereferencingException("Dereference problem for " + identifier + ": " + ex.getMessage(), ex);
 				result = ((DereferencingException) ex).toErrorDereferenceResult();
 			}
@@ -162,8 +279,8 @@ public class ResolveServlet extends WebUniResolver {
 
 		for (MediaType httpAcceptMediaType : httpAcceptMediaTypes) {
 
-			if (result instanceof ResolveResult && MediaTypeUtil.isMediaTypeAcceptable(httpAcceptMediaType, ResolveResult.MEDIA_TYPE)) {
-				if (log.isDebugEnabled()) log.debug("Supporting HTTP media type " + httpAcceptMediaType + " via default resolve result content type " + ResolveResult.MEDIA_TYPE);
+			if (result instanceof ResolveResult && (MediaTypeUtil.isMediaTypeAcceptable(httpAcceptMediaType, ResolveResult.MEDIA_TYPE) || MediaTypeUtil.isMediaTypeAcceptable(httpAcceptMediaType, ResolveResult.LEGACY_MEDIA_TYPE))) {
+				if (log.isDebugEnabled()) log.debug("Supporting HTTP media type " + httpAcceptMediaType + " via default resolve result content type.");
 				ServletUtil.sendResponse(
 						response,
 						httpStatusCode,
@@ -172,8 +289,8 @@ public class ResolveServlet extends WebUniResolver {
 				return;
 			}
 
-			if (result instanceof DereferenceResult && MediaTypeUtil.isMediaTypeAcceptable(httpAcceptMediaType, DereferenceResult.MEDIA_TYPE)) {
-				if (log.isDebugEnabled()) log.debug("Supporting HTTP media type " + httpAcceptMediaType + " via default dereference result content type " + DereferenceResult.MEDIA_TYPE);
+			if (result instanceof DereferenceResult && (MediaTypeUtil.isMediaTypeAcceptable(httpAcceptMediaType, DereferenceResult.MEDIA_TYPE) || MediaTypeUtil.isMediaTypeAcceptable(httpAcceptMediaType, DereferenceResult.LEGACY_MEDIA_TYPE))) {
+				if (log.isDebugEnabled()) log.debug("Supporting HTTP media type " + httpAcceptMediaType + " via default dereference result content type.");
 				ServletUtil.sendResponse(
 						response,
 						httpStatusCode,
@@ -224,6 +341,6 @@ public class ResolveServlet extends WebUniResolver {
 		ServletUtil.sendResponse(
 				response,
 				HttpServletResponse.SC_NOT_ACCEPTABLE,
-				"Not acceptable media types " + httpAcceptHeader);
+				"Not acceptable media types " + httpAcceptMediaTypes);
 	}
 }

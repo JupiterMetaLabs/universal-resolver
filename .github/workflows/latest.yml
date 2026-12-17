@@ -7,7 +7,7 @@ on:
       - 'README.md'
       - 'LICENSE'
       - 'docs'
-    branches: [ main, 'test-driver-**' ]
+    branches: [ main, 'test-**' ]
   workflow_dispatch:
 
 jobs:
@@ -34,26 +34,40 @@ jobs:
       VAULTCA: ${{ secrets.VAULTCA }}
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
 
-  trigger-deployment:
-    needs: [ docker-latest ]
-    runs-on: ubuntu-latest
-    steps:
+  docker-latest-multi-arch:
+    needs: docker-latest
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/docker-multi-arch.yml
+    with:
+      GLOBAL_IMAGE_NAME: universalresolver/uni-resolver-web
+      GLOBAL_REPO_NAME: docker.io
+      IMAGE_TAG: latest
+      PATH_TO_DOCKERFILE: uni-resolver-web/docker/Dockerfile
+    secrets:
+      CI_SECRET_READER_PERIODIC_TOKEN: ${{ secrets.CI_SECRET_READER_PERIODIC_TOKEN }}
+      VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+      VAULTCA: ${{ secrets.VAULTCA }}
 
-      - name: Get current branch
-        id: branch
-        run: |
-          echo "branch_name=${GITHUB_REF#refs/heads/}" >> $GITHUB_OUTPUT
-
-      - name: Trigger AWS Kubernetes deployment
-        uses: actions/github-script@v6
-        env:
-          BRANCH: ${{ steps.branch.outputs.branch_name }}
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          script: |
-            await github.rest.actions.createWorkflowDispatch({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              workflow_id: 'kubernetes-deploy-to-cluster.yml',
-              ref: process.env.BRANCH
-            })
+#  trigger-deployment:
+#    needs: [ docker-latest ]
+#    runs-on: ubuntu-latest
+#    steps:
+#
+#      - name: Get current branch
+#        id: branch
+#        run: |
+#          echo "branch_name=${GITHUB_REF#refs/heads/}" >> $GITHUB_OUTPUT
+#
+#      - name: Trigger AWS Kubernetes deployment
+#        uses: actions/github-script@v9
+#        env:
+#          BRANCH: ${{ steps.branch.outputs.branch_name }}
+#        with:
+#          github-token: ${{ secrets.GITHUB_TOKEN }}
+#          script: |
+#            await github.rest.actions.createWorkflowDispatch({
+#              owner: context.repo.owner,
+#              repo: context.repo.repo,
+#              workflow_id: 'kubernetes-deploy-to-cluster.yml',
+#              ref: process.env.BRANCH
+#            })
